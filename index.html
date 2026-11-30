@@ -7284,6 +7284,20 @@ function _filterLatestEditions(names){
   return out;
 }
 
+/* Denumirea "curata" a unui desen: fara extensie si fara marcajul de editie
+   (~N sau #N) de la final. Folosita pentru a separa rezultatele exacte de
+   cele apropiate. */
+function _dwgBaseName(fname){
+  let s=String(fname||'');
+  s=s.replace(/\.[^.\\/]*$/,'');        // extensia
+  s=s.replace(/[~#]\s*\d+\s*$/,'');     // ~3 / #3 (editia)
+  return s.trim();
+}
+/* true daca denumirea fisierului (fara editie/extensie) este exact stringul cautat */
+function _dwgIsExact(fname,q){
+  return _dwgBaseName(fname).toLowerCase()===String(q||'').trim().toLowerCase();
+}
+
 function _prefixRange(sorted,prefix){
   const p=String(prefix).toLowerCase();
   if(!p)return [];
@@ -7662,7 +7676,7 @@ async function openDrawingSearch(drawingNo,movexCode){
       return;
     }
     let activeItem=null;
-    matches.forEach(fname=>{
+    const mkItem=(fname)=>{
       const item=dv('');
       item.style.cssText='padding:9px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;font-size:11px;font-family:monospace;word-break:break-all;transition:background .1s';
       const edM=String(fname).match(/~(\d+)(\.[^.]*)?$/);
@@ -7739,8 +7753,29 @@ async function openDrawingSearch(drawingNo,movexCode){
           viewPane.innerHTML='<div style="color:#dc2626;padding:20px;text-align:center">Fișier inaccesibil:<br>'+e.message+'</div>';
         }
       });
-      listInner.appendChild(item);
-    });
+      return item;
+    };
+
+    /* Doua secţiuni: rezultate exacte (denumirea din faţa marcajului de ediţie
+       este identica cu stringul cautat) si rezultate apropiate (au caractere
+       suplimentare dupa stringul cautat). */
+    const exact=matches.filter(f=>_dwgIsExact(f,q));
+    const near =matches.filter(f=>!_dwgIsExact(f,q));
+    const section=(title,col,bg,arr,emptyTxt)=>{
+      const h=dv('');
+      h.style.cssText='position:sticky;top:0;z-index:2;padding:6px 12px;background:'+bg+';color:'+col+
+        ';font-size:9.5px;font-weight:900;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid rgba(0,0,0,.08);display:flex;justify-content:space-between;gap:8px';
+      h.innerHTML='<span>'+title+'</span><span style="font-family:monospace">'+arr.length+'</span>';
+      listInner.appendChild(h);
+      if(!arr.length){
+        const e2=dv('');e2.style.cssText='padding:8px 12px;font-size:10px;color:#94a3b8;border-bottom:1px solid #f1f5f9';
+        e2.textContent=emptyTxt;listInner.appendChild(e2);
+        return;
+      }
+      arr.forEach(f=>listInner.appendChild(mkItem(f)));
+    };
+    section('✓ Rezultate exacte','#15803d','#dcfce7',exact,'Niciun fișier cu denumirea exactă „'+q+'”');
+    section('≈ Rezultate apropiate','#92400e','#fef3c7',near,'Niciun fișier apropiat');
   }
   srchBtn.addEventListener('click',()=>renderResults());
   srchInp.addEventListener('keydown',e=>{if(e.key==='Enter')renderResults();});
@@ -20284,7 +20319,8 @@ function renderNormOperator(){
       if(!matches.length){emptyDraw('Niciun desen găsit pentru '+dn,'Folosiți 📐 Caută desen');return;}
       const handle=await _ensureDwgHandle();
       if(!handle){emptyDraw('Folderul de desene nu este selectat','Apăsați 📐 Caută desen pentru a-l alege');return;}
-      const fname=matches[0];
+      // Potrivirea exacta (denumirea = numarul de desen) are prioritate
+      const fname=matches.find(f=>typeof _dwgIsExact==='function'&&_dwgIsExact(f,dn))||matches[0];
       const fh=await handle.getFileHandle(fname);
       const file=await fh.getFile();
       const url=URL.createObjectURL(file);
