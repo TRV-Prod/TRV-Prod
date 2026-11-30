@@ -7289,8 +7289,10 @@ function _filterLatestEditions(names){
    cele apropiate. */
 function _dwgBaseName(fname){
   let s=String(fname||'');
-  s=s.replace(/\.[^.\\/]*$/,'');        // extensia
-  s=s.replace(/[~#]\s*\d+\s*$/,'');     // ~3 / #3 (editia)
+  const h=s.indexOf('#');
+  if(h>=0)return s.slice(0,h).trim();   // tot ce este in faţa lui # (ex. AD00006258678#1~0.pdf)
+  s=s.replace(/\.[^.\\/]*$/,'');        // fara #: scoatem extensia
+  s=s.replace(/~\s*\d+\s*$/,'');        // si marcajul de ediţie ~N
   return s.trim();
 }
 /* true daca denumirea fisierului (fara editie/extensie) este exact stringul cautat */
