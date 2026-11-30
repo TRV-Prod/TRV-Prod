@@ -7473,6 +7473,7 @@ async function openDrawingSearch(drawingNo,movexCode){
   const zBar=dv('');zBar.style.cssText='display:flex;align-items:center;gap:6px;padding:5px 10px;background:#0f172a;flex-shrink:0;flex-wrap:wrap';
   let dZoom=1;
   let curFile=null,curName='';        // fisierul deschis acum (pentru atasare)
+  let curPages=[];                    // paginile randate (canvas), pentru selectie
   const zLbl=dv('');zLbl.style.cssText='color:#64748b;font-size:10.5px;font-weight:800;min-width:42px;text-align:center;font-family:monospace';
   zLbl.textContent='100%';
   const applyDZoom=(z)=>{
@@ -7517,26 +7518,50 @@ async function openDrawingSearch(drawingNo,movexCode){
       attBtn.disabled=!has;
       attBtn.style.opacity=has?'1':'.45';
       attBtn.style.cursor=has?'pointer':'not-allowed';
-      attBtn.textContent=has?'⬆ Încarcă în baza de date':'⬆ Alege un desen din listă';
+      const np=curPages.length;
+      attBtn.textContent=!has?'⬆ Alege un desen din listă'
+        :(np>1?`⬆ Încarcă pagini (${np} în fișier)`:'⬆ Încarcă în baza de date');
       const already=(attTarget.atts||[]).filter(a=>a.kind==='drawing').length;
       attMsg.textContent=already?`poziția are ${already} desen(e) atașat(e)`
         :(has?`→ ${attTarget.comp||'poziția curentă'}`:'');
       attMsg.style.color=already?'#fbbf24':'#94a3b8';
     };
-    attBtn.addEventListener('click',async()=>{
-      if(!curFile)return;
-      attBtn.disabled=true;attMsg.style.color='#93c5fd';attMsg.textContent='Se încarcă…';
+    const doUpload=async(pages)=>{
+      attBtn.disabled=true;attMsg.style.color='#93c5fd';
       try{
-        const a=await sctAttUpload(attTarget,curFile);
-        a.kind='drawing';a.name=curName||a.name;
-        await sctSave();
-        attMsg.style.color='#86efac';attMsg.textContent='✓ Vizibil pentru toți utilizatorii';
-        showToast('✓ Desen încărcat în baza de date pentru '+(attTarget.comp||'poziție'));
+        if(pages&&pages.length){
+          // doar paginile alese, ca imagini — fisierul intreg ar umple degeaba baza de date
+          let i=0;
+          for(const pg of pages){
+            i++;
+            attMsg.textContent=`Se încarcă pagina ${pg.no} (${i}/${pages.length})…`;
+            const blob=await _canvasToPng(curPages[pg.no-1],2400);
+            const base=String(curName||'desen').replace(/\.[^.]+$/,'');
+            const f=new File([blob],`${base}_p${pg.no}.png`,{type:'image/png'});
+            const a=await sctAttUpload(attTarget,f);
+            a.kind='drawing';a.page=pg.no;
+          }
+          await sctSave();
+          attMsg.style.color='#86efac';
+          attMsg.textContent=`✓ ${pages.length} pagin${pages.length>1?'i':'ă'} · vizibile pentru toți`;
+          showToast(`✓ ${pages.length} pagină(i) încărcate pentru ${attTarget.comp||'poziție'}`);
+        } else {
+          const a=await sctAttUpload(attTarget,curFile);
+          a.kind='drawing';a.name=curName||a.name;
+          await sctSave();
+          attMsg.style.color='#86efac';attMsg.textContent='✓ Vizibil pentru toți utilizatorii';
+          showToast('✓ Desen încărcat în baza de date pentru '+(attTarget.comp||'poziție'));
+        }
         if(typeof S._sctOnAttach==='function')S._sctOnAttach();
       }catch(e){
         attMsg.style.color='#fca5a5';attMsg.textContent='Eroare: '+(e.message||e);
       }
       attBtn.disabled=false;updAttachBtn();
+    };
+    attBtn.addEventListener('click',()=>{
+      if(!curFile)return;
+      if(curPages.length>1)_openPagePicker(curPages,curName,sel=>doUpload(sel));
+      else doUpload(null);
     });
     zBar.appendChild(attBtn);zBar.appendChild(attMsg);
   }
@@ -7660,7 +7685,7 @@ async function openDrawingSearch(drawingNo,movexCode){
           if(!handle){viewPane.innerHTML='<div style="color:#f59e0b;padding:20px;text-align:center">Permisiune expirată.<br>Folosiți "Reindexează" pentru a reselecta folderul.</div>';return;}
           const fh=await handle.getFileHandle(fname);
           const file=await fh.getFile();
-          curFile=file;curName=fname;
+          curFile=file;curName=fname;curPages=[];
           if(updAttachBtn)updAttachBtn();
           const url=URL.createObjectURL(file);
           viewPane.innerHTML='';
@@ -7672,6 +7697,8 @@ async function openDrawingSearch(drawingNo,movexCode){
             viewPane.innerHTML='<div style="color:#64748b">⏳ Se randează...</div>';
             try{
               const res=await _buildStampedPages(wmCode,url,isPdfF);
+              curPages=res.canvases||[];
+              if(updAttachBtn)updAttachBtn();
               viewPane.innerHTML='';
               viewPane.style.alignItems='flex-start';viewPane.style.justifyContent='flex-start';
               const holder=dv('');holder.id='dwg-holder';holder.style.cssText='padding:10px;display:inline-block';
@@ -9066,7 +9093,17 @@ function sctTable(rows,onChange){
         }
       } else if(c.k==='comp'){
         td.style.fontWeight='800';td.style.color='#1e3a5f';
-        td.textContent=r.comp||'';td.title=r.comp||'';
+        td.textContent=r.comp||'';
+        const nAtt=(r.atts||[]).length;
+        td.title=(r.comp||'')+'\nApasă lung pentru fișierele atașate'+(nAtt?` (${nAtt})`:'');
+        if(nAtt){
+          const b=sp('',' 📎'+nAtt);
+          b.style.cssText='font-size:9px;font-weight:800;color:#6d28d9;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:5px;padding:0 4px;margin-left:5px';
+          td.appendChild(b);
+        }
+        td.style.cursor='pointer';
+        td.style.userSelect='none';
+        attachLongPress(td,()=>sctAttPopover(it,td));
         _attachItemCtx(td,String(r.comp||''));
       } else if(['qtyPlanned','qtySent','qtyRecv'].includes(c.k)){
         const inp=el('input');inp.type='text';inp.inputMode='decimal';
@@ -9233,6 +9270,209 @@ function barcodeSvg(text,opts){
   return `<svg class="bc" viewBox="0 0 ${totalMod} ${vbH}" width="${W.toFixed(2)}mm" `+
     `height="${(H*(vbH/100)).toFixed(2)}mm" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">`+
     bars+txt+'</svg>';
+}
+
+/* ── Canvas → PNG, cu limitare de latime (fisiere mai mici in baza de date) ── */
+function _canvasToPng(cv,maxW){
+  return new Promise((res,rej)=>{
+    try{
+      let src=cv;
+      if(maxW&&cv.width>maxW){
+        const k=maxW/cv.width;
+        const o=document.createElement('canvas');
+        o.width=Math.round(cv.width*k);o.height=Math.round(cv.height*k);
+        const cx=o.getContext('2d');
+        cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
+        cx.fillStyle='#fff';cx.fillRect(0,0,o.width,o.height);
+        cx.drawImage(cv,0,0,o.width,o.height);
+        src=o;
+      }
+      src.toBlob(b=>b?res(b):rej(new Error('conversie eșuată')),'image/png');
+    }catch(e){rej(e);}
+  });
+}
+/* ── Selectia paginilor dintr-un fisier cu mai multe pagini ── */
+function _openPagePicker(canvases,fileName,onOk){
+  document.getElementById('dwg-pages-ov')?.remove();
+  const ov=dv('');ov.id='dwg-pages-ov';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10200;display:flex;align-items:center;justify-content:center;padding:14px';
+  const md=dv('');md.style.cssText='background:#fff;border-radius:12px;width:min(880px,97vw);max-height:92vh;display:flex;flex-direction:column;overflow:hidden';
+  const h=dv('');h.style.cssText='padding:13px 18px;border-bottom:2px solid var(--border);display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+  h.innerHTML=`<b style="font-size:15px;color:#1e3a5f">📄 Ce pagini încarci în baza de date?</b>`;
+  const cl=el('button');cl.textContent='✕';
+  cl.style.cssText='margin-left:auto;border:none;background:#f1f5f9;border-radius:7px;width:30px;height:30px;cursor:pointer;font-size:14px';
+  cl.addEventListener('click',()=>ov.remove());h.appendChild(cl);md.appendChild(h);
+  const sub=dv('');sub.style.cssText='padding:8px 18px 0;font-size:11.5px;color:#64748b;line-height:1.6';
+  sub.innerHTML=`<b style="font-family:ui-monospace,monospace;color:#334155">${str(fileName)}</b> are `+
+    `<b>${canvases.length}</b> pagini. Se încarcă doar paginile bifate, ca imagini — restul fișierului nu ajunge în baza de date.`;
+  md.appendChild(sub);
+  const bar=dv('');bar.style.cssText='padding:9px 18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--border)';
+  const sel=new Set([1]);           // implicit: prima pagina
+  const mkB=(t,fn)=>{const b=el('button');b.textContent=t;
+    b.style.cssText='padding:5px 11px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:11.5px;font-weight:800;color:#475569;cursor:pointer';
+    b.addEventListener('click',()=>{fn();draw();});return b;};
+  bar.appendChild(mkB('Toate',()=>{canvases.forEach((_,i)=>sel.add(i+1));}));
+  bar.appendChild(mkB('Niciuna',()=>sel.clear()));
+  bar.appendChild(mkB('Doar prima',()=>{sel.clear();sel.add(1);}));
+  const cnt=sp('','');cnt.style.cssText='margin-left:auto;font-size:11.5px;font-weight:800;color:#1d4ed8';
+  bar.appendChild(cnt);md.appendChild(bar);
+  const body=dv('');body.style.cssText='flex:1;overflow:auto;padding:12px 18px';
+  const grid=dv('');grid.style.cssText='display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:11px';
+  body.appendChild(grid);md.appendChild(body);
+  const ft=dv('');ft.style.cssText='padding:11px 18px;border-top:1px solid var(--border);display:flex;gap:9px;justify-content:flex-end;align-items:center;flex-wrap:wrap';
+  const est=dv('');est.style.cssText='font-size:11px;color:#64748b;margin-right:auto';
+  ft.appendChild(est);
+  const bc=el('button');bc.textContent='Renunță';
+  bc.style.cssText='padding:9px 16px;border:1.5px solid var(--border);border-radius:8px;background:#fff;color:#475569;font-weight:800;font-size:12.5px;cursor:pointer';
+  bc.addEventListener('click',()=>ov.remove());
+  const bo=el('button');
+  bo.style.cssText='padding:9px 18px;border:none;border-radius:8px;background:#15803d;color:#fff;font-weight:800;font-size:12.5px;cursor:pointer';
+  bo.addEventListener('click',()=>{
+    const list=[...sel].sort((a,b)=>a-b).map(n=>({no:n}));
+    if(!list.length)return;
+    ov.remove();onOk(list);
+  });
+  ft.appendChild(bc);ft.appendChild(bo);md.appendChild(ft);
+
+  const thumbs=[];
+  function draw(){
+    cnt.textContent=`${sel.size} din ${canvases.length} selectate`;
+    bo.textContent=sel.size?`⬆ Încarcă ${sel.size} pagin${sel.size>1?'i':'ă'}`:'⬆ Selectează o pagină';
+    bo.disabled=!sel.size;bo.style.opacity=sel.size?'1':'.5';
+    est.textContent=sel.size?`≈ ${(sel.size*0.35).toFixed(1)} MB estimat în baza de date`:'';
+    thumbs.forEach((t,i)=>{
+      const on=sel.has(i+1);
+      t.box.style.borderColor=on?'#15803d':'#e2e8f0';
+      t.box.style.background=on?'#f0fdf4':'#fff';
+      t.box.style.boxShadow=on?'0 0 0 2px #86efac':'';
+      t.cb.checked=on;
+      t.tag.style.background=on?'#15803d':'#94a3b8';
+    });
+  }
+  canvases.forEach((cv,i)=>{
+    const no=i+1;
+    const box=dv('');box.style.cssText='border:2px solid #e2e8f0;border-radius:9px;padding:7px;cursor:pointer;transition:all .12s';
+    const top=dv('');top.style.cssText='display:flex;align-items:center;gap:7px;margin-bottom:6px';
+    const cb=el('input');cb.type='checkbox';cb.style.cssText='width:16px;height:16px;cursor:pointer';
+    const tag=sp('','Pagina '+no);
+    tag.style.cssText='font-size:10.5px;font-weight:800;color:#fff;border-radius:5px;padding:1px 8px';
+    top.appendChild(cb);top.appendChild(tag);box.appendChild(top);
+    const ph=dv('');ph.style.cssText='background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;height:118px;display:flex;align-items:center;justify-content:center';
+    try{
+      const im=el('img');
+      const tc=document.createElement('canvas');
+      const k=Math.min(1,320/cv.width);
+      tc.width=Math.max(1,Math.round(cv.width*k));tc.height=Math.max(1,Math.round(cv.height*k));
+      const cx=tc.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,tc.width,tc.height);
+      cx.drawImage(cv,0,0,tc.width,tc.height);
+      im.src=tc.toDataURL('image/jpeg',0.72);
+      im.style.cssText='max-width:100%;max-height:100%;object-fit:contain';
+      ph.appendChild(im);
+    }catch(e){ph.textContent='pagina '+no;}
+    box.appendChild(ph);
+    const toggle=()=>{if(sel.has(no))sel.delete(no);else sel.add(no);draw();};
+    box.addEventListener('click',e=>{if(e.target!==cb)toggle();});
+    cb.addEventListener('change',()=>{if(cb.checked)sel.add(no);else sel.delete(no);draw();});
+    grid.appendChild(box);
+    thumbs.push({box,cb,tag});
+  });
+  draw();
+  ov.appendChild(md);ov.addEventListener('click',e=>{if(e.target===ov)ov.remove();});
+  document.body.appendChild(ov);
+}
+
+/* ── Apasare lunga: deschide atasamentele reperului ── */
+function attachLongPress(elm,fn,ms){
+  let t=null,sx=0,sy=0,fired=false;
+  const clear=()=>{if(t){clearTimeout(t);t=null;}};
+  elm.addEventListener('pointerdown',e=>{
+    if(e.button!==undefined&&e.button>1)return;
+    sx=e.clientX;sy=e.clientY;fired=false;
+    clear();
+    t=setTimeout(()=>{fired=true;fn(e);},ms||480);
+  });
+  elm.addEventListener('pointermove',e=>{
+    if(t&&Math.hypot(e.clientX-sx,e.clientY-sy)>8)clear();
+  });
+  ['pointerup','pointercancel','pointerleave'].forEach(ev=>elm.addEventListener(ev,clear));
+  elm.addEventListener('click',e=>{if(fired){e.preventDefault();e.stopPropagation();fired=false;}},true);
+  elm.addEventListener('contextmenu',e=>{if(fired)e.preventDefault();});
+}
+/* Balon cu atasamentele unei pozitii, ancorat la celula reperului */
+function sctAttPopover(it,anchor){
+  document.getElementById('sct-att-pop')?.remove();
+  if(!it)return;
+  const atts=(it.atts||[]).slice().sort((a,b)=>
+    ((b.kind==='drawing')-(a.kind==='drawing'))||((b.ts||0)-(a.ts||0)));
+  const pop=dv('');pop.id='sct-att-pop';
+  pop.style.cssText='position:fixed;z-index:10150;background:#fff;border:1.5px solid #7c3aed;border-radius:11px;'+
+    'box-shadow:0 18px 46px rgba(15,23,42,.3);display:flex;flex-direction:column;overflow:hidden;width:300px';
+  const h=dv('');h.style.cssText='padding:9px 12px;background:#f5f3ff;border-bottom:1px solid #ddd6fe;display:flex;align-items:center;gap:8px';
+  const t=sp('',`📎 ${it.comp||''} · ${atts.length} fișiere`);
+  t.style.cssText='font-size:11.5px;font-weight:900;color:#6d28d9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+  const x=el('button');x.textContent='✕';
+  x.style.cssText='margin-left:auto;border:none;background:#ede9fe;color:#6d28d9;border-radius:6px;width:24px;height:24px;cursor:pointer;font-size:11px;font-weight:800;flex-shrink:0';
+  x.addEventListener('click',()=>pop.remove());
+  h.appendChild(t);h.appendChild(x);pop.appendChild(h);
+  const body=dv('');body.style.cssText='max-height:320px;overflow:auto;padding:7px';
+  if(!atts.length){
+    const e=dv('');e.style.cssText='padding:16px 10px;text-align:center;font-size:11.5px;color:#94a3b8;line-height:1.6';
+    e.innerHTML='Niciun fișier atașat.<br><span style="font-size:10.5px">Folosește 📎 sau 📐 de pe linie.</span>';
+    body.appendChild(e);
+  }
+  atts.forEach(a=>{
+    const r=dv('');r.style.cssText='display:flex;align-items:center;gap:9px;padding:6px 7px;border-radius:8px;cursor:pointer';
+    r.addEventListener('mouseenter',()=>r.style.background='#f8fafc');
+    r.addEventListener('mouseleave',()=>r.style.background='');
+    const th=dv('');th.style.cssText='width:40px;height:40px;border-radius:6px;background:#eef2f7;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:17px;overflow:hidden';
+    th.textContent=a.kind==='drawing'?'📐':(/^image\//.test(a.type||'')?'🖼':'📄');
+    const isImg=/^image\//.test(a.type||'')||/\.(png|jpe?g|webp|gif)$/i.test(a.name||'');
+    if(isImg)sctAttUrl(a).then(u=>{if(!u)return;th.textContent='';
+      const im=el('img');im.src=u;im.style.cssText='width:100%;height:100%;object-fit:cover';th.appendChild(im);});
+    r.appendChild(th);
+    const tx=dv('');tx.style.cssText='min-width:0;flex:1';
+    tx.innerHTML=`<div style="font-size:11.5px;font-weight:700;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${str(a.name)}</div>`+
+      `<div style="font-size:9.5px;color:#94a3b8">${a.kind==='drawing'?'desen de execuție':'fișier'}`+
+      `${a.page?' · pagina '+a.page:''} · ${new Date(a.ts||0).toLocaleDateString('ro-RO')}</div>`;
+    r.appendChild(tx);
+    r.addEventListener('click',async()=>{
+      t.textContent='⏳ se deschide…';
+      const u=await sctAttUrl(a);
+      t.textContent=`📎 ${it.comp||''} · ${atts.length} fișiere`;
+      if(u)window.open(u,'_blank');else showToast('Fișierul nu a putut fi deschis','err',2500);
+    });
+    body.appendChild(r);
+  });
+  pop.appendChild(body);
+  const ft=dv('');ft.style.cssText='padding:7px 10px;border-top:1px solid var(--border);display:flex;gap:6px';
+  const mk=(t2,col,fn)=>{const b=el('button');b.textContent=t2;
+    b.style.cssText=`flex:1;padding:6px;border:1.5px solid ${col};border-radius:7px;background:#fff;color:${col};font-size:11px;font-weight:800;cursor:pointer`;
+    b.addEventListener('click',fn);return b;};
+  ft.appendChild(mk('📐 Caută desen','#0891b2',()=>{
+    pop.remove();
+    const dn=(typeof getDrawingNoFor==='function')?getDrawingNoFor(it.comp):'';
+    S._sctAttachTarget=it;S._sctOnAttach=()=>{if(S.tab==='subcotrack')render();};
+    openDrawingSearch(dn||it.comp,it.comp);
+  }));
+  ft.appendChild(mk('📎 Gestionează','#6d28d9',()=>{
+    pop.remove();sctOpenAtt(it,()=>{if(S.tab==='subcotrack')render();});
+  }));
+  pop.appendChild(ft);
+  document.body.appendChild(pop);
+  const r=anchor.getBoundingClientRect();
+  const w=300;
+  pop.style.left=Math.max(8,Math.min(r.left,window.innerWidth-w-8))+'px';
+  const below=window.innerHeight-r.bottom-10;
+  if(below>220||below>r.top){pop.style.top=(r.bottom+6)+'px';}
+  else{pop.style.top=Math.max(8,r.top-pop.offsetHeight-6)+'px';}
+  setTimeout(()=>{
+    document.addEventListener('pointerdown',function off(e){
+      const p2=document.getElementById('sct-att-pop');
+      if(!p2){document.removeEventListener('pointerdown',off,true);return;}
+      if(p2.contains(e.target))return;
+      p2.remove();document.removeEventListener('pointerdown',off,true);
+    },true);
+  },50);
 }
 
 /* ═══════════════════════════════════════════════════════════════
