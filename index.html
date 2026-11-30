@@ -18969,6 +18969,20 @@ function _fpList(){
     .filter(f=>f.code);
 }
 
+/* Tipul reperului se citeste din cod: ...PA0001, ...EX0010A, ...WE0100 */
+const ASM_TYPES={
+  PA:{l:'PA · subansamblu',col:'#1d4ed8',bg:'#eff6ff',bd:'#93c5fd'},
+  EX:{l:'EX · execuție',    col:'#b45309',bg:'#fffbeb',bd:'#fcd34d'},
+  WE:{l:'WE · sudură',      col:'#7c3aed',bg:'#f5f3ff',bd:'#c4b5fd'},
+};
+function asmPartType(code){
+  const c=String(code||'').toUpperCase();
+  const m=c.match(/(PA|EX|WE)\s*\d/);
+  if(m)return m[1];
+  const m2=c.match(/([A-Z]{2})\d+[A-Z]?$/);
+  return (m2&&ASM_TYPES[m2[1]])?m2[1]:'';
+}
+
 function renderAsamblare(){
   const page=dv('');page.style.cssText='display:flex;flex-direction:column;height:100%;overflow:hidden;background:#f8f9fb';
 
@@ -19075,6 +19089,21 @@ function renderAsamblare(){
   filtWrap.appendChild(mkFiltBtn('MAKE','MAKE','#6d28d9'));
   filtWrap.appendChild(mkFiltBtn('BUY','BUY','#065f46'));
   tbRow2.appendChild(filtWrap);
+
+  // Legenda tipurilor de repere (culoarea dungii din stânga fiecărui rând)
+  const leg=dv('');leg.style.cssText='display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-left:6px';
+  const lt=sp('','Tip reper:');
+  lt.style.cssText='font-size:10px;font-weight:800;color:#64748b;text-transform:uppercase';
+  leg.appendChild(lt);
+  Object.entries(ASM_TYPES).forEach(([k,v])=>{
+    const c=dv('');c.style.cssText='display:flex;align-items:center;gap:5px';
+    const sw=sp('',k);
+    sw.style.cssText=`font-size:9px;font-weight:900;color:#fff;background:${v.col};border-radius:3px;padding:1px 6px;letter-spacing:.4px`;
+    const tx=sp('',v.l.split('· ')[1]||'');
+    tx.style.cssText='font-size:10.5px;color:#475569;font-weight:700';
+    c.appendChild(sw);c.appendChild(tx);leg.appendChild(c);
+  });
+  tbRow2.appendChild(leg);
 
   // Expand/collapse
   const bx=el('button','tbtn');bx.textContent='⊞ Extinde tot';
@@ -19234,12 +19263,18 @@ function renderAsamblare(){
         const rem=Math.max(0,needed-done);
         const complete=done>=needed&&needed>0;
 
+        const pType=asmPartType(n.matNo);
+        const pT=ASM_TYPES[pType];
+
         const tr=el('tr');
         tr.style.cssText=complete?'background:#f0fdf4':'background:#fff';
         tr.style.borderBottom='1px solid #f1f5f9';
+        if(pT)tr.style.boxShadow='inset 4px 0 0 '+pT.col;
 
         // Component cell with tree structure
-        const tdComp=el('td');tdComp.style.cssText='padding:7px 10px;vertical-align:middle';
+        const tdComp=el('td');
+        tdComp.style.cssText='padding:7px 10px;vertical-align:middle'+
+          (pT&&!complete?';background:'+pT.bg:'');
         const compWrap=dv('');compWrap.style.cssText=`display:flex;align-items:center;gap:6px;padding-left:${depth*20}px`;
         if(hasCh){
           const tog=el('button');tog.textContent=isExp?'▼':'▶';
@@ -19250,13 +19285,23 @@ function renderAsamblare(){
           const sp2=dv('');sp2.style.cssText='width:20px;flex-shrink:0';compWrap.appendChild(sp2);
         }
         const info=dv('');
-        info.innerHTML=`<div style="font-family:monospace;font-weight:${depth===0?'800':'700'};font-size:${depth===0?'12.5':'11.5'}px;color:${n.isMake?'#6d28d9':'#065f46'}">
-            ${complete?'<span style="color:#15803d;margin-right:4px">✓</span>':''}${n.matNo}
+        const typeBadge=pT
+          ?`<span style="display:inline-block;margin-left:5px;padding:0 6px;border-radius:3px;font-size:8.5px;font-weight:900;background:${pT.col};color:#fff;letter-spacing:.4px">${pType}</span>`
+          :'';
+        info.innerHTML=`<div style="font-family:monospace;font-weight:${depth===0?'800':'700'};font-size:${depth===0?'12.5':'11.5'}px;color:${pT?pT.col:(n.isMake?'#6d28d9':'#065f46')}">
+            ${complete?'<span style="color:#15803d;margin-right:4px">✓</span>':''}${n.matNo}${typeBadge}
             <span style="display:inline-block;margin-left:5px;padding:0 5px;border-radius:3px;font-size:8.5px;font-weight:700;background:${n.isMake?'rgba(109,40,217,.1)':'rgba(6,95,70,.1)'};color:${n.isMake?'#6d28d9':'#065f46'}">${n.isMake?'MAKE':'BUY'}</span>
           </div>
           ${n.matName?`<div style="font-size:10.5px;color:#6b7280;margin-top:1px">${n.matName}</div>`:''}
           ${n.matDraw?`<div style="font-size:9.5px;color:#a78bfa">⇒ ${n.matDraw}</div>`:''}`;
-        compWrap.appendChild(info);tdComp.appendChild(compWrap);tr.appendChild(tdComp);
+        compWrap.appendChild(info);
+        // Buton desen de execuţie (acelaşi mecanism ca în Structura / Subcontractări)
+        try{
+          const dwgB=mkDrawingBtn(n.matNo,true);
+          dwgB.style.marginLeft='4px';dwgB.style.flexShrink='0';
+          compWrap.appendChild(dwgB);
+        }catch(e){}
+        tdComp.appendChild(compWrap);tr.appendChild(tdComp);
 
         const mkTd=(html,css)=>{const td=el('td');td.style.cssText=(css||'')+';padding:7px 10px;vertical-align:middle';td.innerHTML=html;return td;};
         tr.appendChild(mkTd(`${fmtN(unQty)}${n.unit?' <span style="font-size:9px;color:#94a3b8">'+n.unit+'</span>':''}`,'text-align:right;color:#6b7280;font-size:11px'));
