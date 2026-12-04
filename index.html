@@ -1492,7 +1492,8 @@ async function sbHead(cfg,path,timeoutMs){
     if(!r.ok)return null;
     const tag=r.headers.get('etag')||r.headers.get('last-modified')||'';
     const len=r.headers.get('content-length')||'';
-    return {tag:String(tag).replace(/"/g,''),len};
+    const mod=r.headers.get('last-modified')||'';
+    return {tag:String(tag).replace(/"/g,''),len,mod};
   }catch(e){ if(t)clearTimeout(t); return null; }
 }
 
@@ -4315,6 +4316,124 @@ async function openBatchUpload(refreshCards){
   document.body.appendChild(ov);
 }
 
+/* ───────── Verificarea sincronizarii cache local ↔ Supabase ─────────
+   La pornire, fiecare fisier se ia din cache-ul local DOAR daca ETag-ul de pe
+   server este identic cu cel memorat la ultima descarcare. Fereastra de mai
+   jos arata explicit verdictul pentru fiecare fisier si permite forţarea
+   descarcarii de pe server. */
+const SYNC_FILES=[
+  {k:'bom',      f:'data-bom.json',      label:'TRV BOM',                 apply:(r,t)=>applyBom(r,t)},
+  {k:'bow',      f:'data-bow.json',      label:'TRV BOW',                 apply:(r,t)=>applyBow(r,t)},
+  {k:'po',       f:'data-po.json',       label:'Planning Overview',       apply:(r,t)=>applyPo(r,t)},
+  {k:'ob',       f:'data-ob.json',       label:'Open Order Lines',        apply:(r,t)=>applyOb(r,t)},
+  {k:'wcs',      f:'data-wcs.json',      label:'Workcenter Setup',        apply:(r,t)=>applyWcSetup(r,t)},
+  {k:'stocklist',f:'data-stocklist.json',label:'TRV-Stocklist',           apply:(r,t)=>applyStocklist(r,t)},
+  {k:'livrari',  f:'data-livrari.json',  label:'TRV-Ongoing deliveries',  apply:(r,t)=>applyLivrariFile(r,t)},
+  {k:'intransit',f:'data-intransit.json',label:'In Transit',              apply:(r,t)=>applyInTransit(r,t)},
+  {k:'quality',  f:'data-quality.json',  label:'TI-Quality reporting set',apply:(r,t)=>applyQuality(r,t)},
+  {k:'scanari',  f:'data-scanari-meta.json',label:'QV Start-Stop History',reloadOnly:true},
+  {k:'molist',   f:'data-molist-meta.json', label:'MO List (PMO/MO)',     reloadOnly:true},
+];
+function _syncFmtTs(ts){
+  if(!ts)return '—';
+  const d=new Date(ts);
+  return d.toLocaleDateString('ro-RO')+' '+d.toLocaleTimeString('ro-RO').slice(0,5);
+}
+async function openSyncCheck(){
+  document.getElementById('sync-ov')?.remove();
+  const ov=dv('');ov.id='sync-ov';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10050;display:flex;align-items:center;justify-content:center;padding:14px';
+  const md=dv('');md.style.cssText='background:#fff;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.4);width:min(940px,97vw);max-height:92vh;display:flex;flex-direction:column;overflow:hidden';
+  const hdr=dv('');hdr.style.cssText='background:#0369a1;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-shrink:0';
+  hdr.innerHTML='<div style="flex:1"><div style="font-size:13.5px;font-weight:800">☁ Verificare sincronizare cu Supabase</div>'+
+    '<div style="font-size:10px;opacity:.85">Compară versiunea din cache-ul local cu cea de pe server</div></div>';
+  const cb=el('button');cb.textContent='✕';
+  cb.style.cssText='border:none;background:rgba(255,255,255,.2);color:#fff;width:30px;height:30px;border-radius:5px;cursor:pointer;font-size:15px';
+  cb.addEventListener('click',()=>ov.remove());
+  hdr.appendChild(cb);md.appendChild(hdr);
+  const body=dv('');body.style.cssText='flex:1;overflow:auto;padding:12px 14px';
+  md.appendChild(body);
+  const foot=dv('');foot.style.cssText='padding:10px 14px;border-top:1px solid var(--border);background:#f8f9fb;display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex-shrink:0';
+  md.appendChild(foot);
+  ov.appendChild(md);document.body.appendChild(ov);
+
+  if(!S.sbCfg){
+    body.innerHTML='<div style="padding:24px;text-align:center;color:#b45309;font-size:12.5px">Supabase nu este configurat — aplicația folosește doar datele locale.</div>';
+    return;
+  }
+  body.innerHTML='<div style="padding:20px;text-align:center;color:#64748b;font-size:12px">⏳ Se verifică fișierele pe server...</div>';
+
+  const rows=[];
+  for(const d of SYNC_FILES){
+    const cached=await dbLoad(d.k).catch(()=>null);
+    const head=await sbHead(S.sbCfg,d.f);
+    let state,col,bg,txt;
+    if(!head){state='err';col='#b45309';bg='#fef3c7';txt='Server inaccesibil — se folosește cache-ul local';}
+    else if(!cached||!cached.rows?.length){state='srv';col='#0369a1';bg='#e0f2fe';txt='Doar pe server — se va descărca';}
+    else if(cached._tag&&cached._tag===head.tag){state='ok';col='#15803d';bg='#dcfce7';txt='Sincronizat (identic cu serverul)';}
+    else {state='old';col='#b91c1c';bg='#fee2e2';txt='Pe server există o versiune DIFERITĂ — cache-ul local e depășit';}
+    rows.push({d,cached,head,state,col,bg,txt});
+  }
+
+  const draw=()=>{
+    const stale=rows.filter(r=>r.state==='old'||r.state==='srv');
+    let h='<table style="width:100%;border-collapse:collapse;font-size:11.5px"><thead><tr style="background:#f0f4fa">'+
+      ['Fișier','Cache local','Server','Verdict',''].map(t=>`<th style="padding:7px 9px;text-align:left;font-size:9px;font-weight:900;color:#475569;text-transform:uppercase;border-bottom:2px solid #cbd5e1">${t}</th>`).join('')+
+      '</tr></thead><tbody>';
+    rows.forEach((r,i)=>{
+      h+=`<tr style="border-bottom:1px solid #f1f5f9">
+        <td style="padding:7px 9px;font-weight:700;color:#1e293b">${r.d.label}</td>
+        <td style="padding:7px 9px;color:#475569;font-family:monospace;font-size:10.5px">${_syncFmtTs(r.cached?.ts)}${r.cached?.rows?.length?'<br><span style="color:#94a3b8">'+r.cached.rows.length.toLocaleString('ro-RO')+' rânduri</span>':''}</td>
+        <td style="padding:7px 9px;color:#475569;font-family:monospace;font-size:10.5px">${r.head?(r.head.mod?new Date(r.head.mod).toLocaleString('ro-RO').slice(0,17):'prezent'):'—'}</td>
+        <td style="padding:7px 9px"><span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:10px;font-weight:800;background:${r.bg};color:${r.col}">${r.txt}</span></td>
+        <td style="padding:7px 9px;text-align:right"><button data-i="${i}" style="height:24px;padding:0 9px;border:1px solid #0284c7;background:#0369a1;color:#fff;border-radius:4px;font-size:10.5px;font-weight:800;cursor:pointer">⬇ Ia de pe server</button></td>
+      </tr>`;
+    });
+    h+='</tbody></table>';
+    h+=`<div style="margin-top:12px;padding:10px 12px;border-radius:8px;background:${stale.length?'#fef2f2':'#f0fdf4'};border:1px solid ${stale.length?'#fecaca':'#bbf7d0'};font-size:11.5px;color:${stale.length?'#991b1b':'#166534'};font-weight:700">`+
+      (stale.length?`⚠ ${stale.length} fișier(e) au pe server o versiune diferită de cea din cache. Apăsați „Reîncarcă tot de pe server”.`
+                   :'✓ Toate fișierele din cache sunt identice cu cele de pe server.')+'</div>';
+    body.innerHTML=h;
+    body.querySelectorAll('button[data-i]').forEach(b=>{
+      b.addEventListener('click',async()=>{
+        const r=rows[+b.dataset.i];
+        b.disabled=true;b.textContent='⏳...';
+        try{
+          if(r.d.reloadOnly){await dbDelKey(r.d.k);showToast('Cache șters — reîncărcați pagina','ok',3000);b.textContent='↻ reload necesar';return;}
+          const data=await sbDownload(S.sbCfg,r.d.f,180000);
+          if(!data?.rows)throw new Error('fișier gol pe server');
+          r.d.apply(data.rows,data.ts);
+          await dbSave(r.d.k,{rows:data.rows,ts:data.ts,_tag:r.head?r.head.tag:''});
+          r.cached={rows:data.rows,ts:data.ts,_tag:r.head?r.head.tag:''};
+          r.state='ok';r.col='#15803d';r.bg='#dcfce7';r.txt='Sincronizat (descărcat acum)';
+          showToast('✓ '+r.d.label+' descărcat de pe server','ok',2500);
+          draw();
+        }catch(e){b.disabled=false;b.textContent='⬇ Ia de pe server';showToast('Eroare: '+e.message,'err',4000);}
+      });
+    });
+  };
+  draw();
+
+  const mkF=(txt,col,fn)=>{const b=el('button');b.textContent=txt;
+    b.style.cssText='height:32px;padding:0 14px;border:none;border-radius:6px;background:'+col+';color:#fff;font-size:11.5px;font-weight:800;cursor:pointer';
+    b.addEventListener('click',fn);foot.appendChild(b);};
+  mkF('🔄 Reîncarcă tot de pe server','#0369a1',async()=>{
+    for(const b of body.querySelectorAll('button[data-i]')) if(!b.disabled) b.click();
+  });
+  mkF('🗑 Golește cache local și repornește','#b91c1c',async()=>{
+    if(!confirm('Se șterge tot cache-ul local. Datele se vor descărca din nou de pe Supabase. Continuați?'))return;
+    try{await dbWipe();}catch(_){}
+    try{localStorage.removeItem('pps_meta');}catch(_){}
+    location.reload();
+  });
+  const note=dv('');note.style.cssText='font-size:10px;color:#64748b;flex:1;min-width:180px;line-height:1.5';
+  note.innerHTML='Verificarea se face cu <b>HEAD</b> necachetat (ETag). Cache-ul local se folosește doar când ETag-ul coincide.';
+  foot.appendChild(note);
+}
+/* Stergerea unei chei / a intregului cache local */
+function dbDelKey(key){return openDB().then(db=>new Promise((res,rej)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).delete(key);tx.oncomplete=()=>res();tx.onerror=e=>rej(e.target.error);}));}
+function dbWipe(){return openDB().then(db=>new Promise((res,rej)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).clear();tx.oncomplete=()=>res();tx.onerror=e=>rej(e.target.error);}));}
+
 /* ───────── Fisiere: deschidere / descarcare a fisierului incarcat ─────────
    Datele sunt pastrate ca randuri (obiecte), deci reconstruim un .xlsx la
    cerere si oferim si o previzualizare in aplicatie. */
@@ -4452,7 +4571,13 @@ function renderFisiereTab(){
   logoBtn.style.cssText='border-color:#7c3aed;color:#6d28d9;background:#f5f3ff;margin-top:8px;margin-left:8px;font-weight:700';
   logoBtn.title='Logo-ul afișat în header-ul rapoartelor printate';
   logoBtn.addEventListener('click',()=>openLogoSettings());
+  const syncBtn=el('button','tbtn');
+  syncBtn.innerHTML='☁ Verifică sincronizarea';
+  syncBtn.style.cssText='border-color:#b45309;color:#b45309;background:#fffbeb;margin-top:8px;margin-left:8px;font-weight:800';
+  syncBtn.title='Compară cache-ul local cu fișierele de pe Supabase și forțează descărcarea';
+  syncBtn.addEventListener('click',()=>openSyncCheck());
   hh.appendChild(batchBtn);
+  hh.appendChild(syncBtn);
   hh.appendChild(dwgBtn);
   hh.appendChild(logoBtn);
   hhBar.appendChild(hh);
