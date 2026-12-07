@@ -7594,6 +7594,47 @@ function _addDwgWatermark(pane,code,fname,fileUrl,isPdf,landscape){
   pane.appendChild(wm);
 }
 
+/* ───────── Produsele finale în care se foloseşte o subcomponentă ─────────
+   Se citeste din indexul BOM (chei "FinalProduct__Comp"). Rezultatul este
+   memoizat, pentru ca stampilarea desenelor sa nu reparcurga indexul. */
+let _fpForCompCache=null, _fpForCompSrc=null;
+function _fpsForComp(comp){
+  const c=String(comp||'').trim().toUpperCase();
+  if(!c||!S.bomIdx)return [];
+  if(_fpForCompCache===null||_fpForCompSrc!==S.bomIdx){
+    _fpForCompCache=new Map();_fpForCompSrc=S.bomIdx;
+    for(const k of S.bomIdx.keys()){
+      const i=k.indexOf('__');if(i<0)continue;
+      const fp=k.slice(0,i), cm=k.slice(i+2).toUpperCase();
+      if(!cm)continue;
+      let s=_fpForCompCache.get(cm);
+      if(!s){s=new Set();_fpForCompCache.set(cm,s);}
+      s.add(fp);
+    }
+  }
+  const s=_fpForCompCache.get(c);
+  if(!s)return [];
+  return [...s].filter(fp=>fp.toUpperCase()!==c).sort();
+}
+/* Eticheta compacta: ALS.MF19EX0050+EX0051+EX0052 + ACI.V142EX0015B */
+function _fpStampText(comp){
+  const fps=_fpsForComp(comp);
+  if(!fps.length)return '';
+  const groups=new Map();   // prefix -> [sufixe]
+  fps.forEach(fp=>{
+    const m=String(fp).match(/^(.*?)((?:PA|EX|WE|OA|SA)\s*\d+[A-Z]?)$/i);
+    const pre=m?m[1]:fp, suf=m?m[2]:'';
+    if(!groups.has(pre))groups.set(pre,[]);
+    if(suf)groups.get(pre).push(suf);
+  });
+  const parts=[];
+  for(const [pre,sufs] of groups){
+    if(!sufs.length){parts.push(pre);continue;}
+    parts.push(pre+sufs.join('+'));
+  }
+  return parts.join(' + ');
+}
+
 // Build stamped canvases (drawing + MOVEX code strip at bottom-right).
 // Returns {canvases:[...], landscape:bool}
 async function _buildStampedPages(code,fileUrl,isPdf,onProgress){
@@ -7618,6 +7659,20 @@ async function _buildStampedPages(code,fileUrl,isPdf,onProgress){
     ctx.lineWidth=Math.max(1,Math.round(1.5*scale));
     ctx.strokeStyle='#000';ctx.strokeRect(bx,by,bw,bh);
     ctx.fillStyle='#000';ctx.fillText(code,bx+pad,by+bh/2);
+
+    /* Stanga jos: produsul / produsele finale in care se foloseste componenta.
+       Dacă eticheta nu încape în 75% din lăţimea paginii → text generic. */
+    let fpTxt='';
+    try{fpTxt=_fpStampText(code);}catch(_){}
+    if(fpTxt){
+      const maxW=out.width*0.75;
+      if(ctx.measureText(fpTxt).width+pad*2>maxW)fpTxt='Folosit în mai multe produse.';
+      const fw=ctx.measureText(fpTxt).width+pad*2;
+      const fx=Math.round(fs*0.6);
+      ctx.fillStyle='#fff';ctx.fillRect(fx,by,fw,bh);
+      ctx.strokeStyle='#000';ctx.strokeRect(fx,by,fw,bh);
+      ctx.fillStyle='#000';ctx.fillText(fpTxt,fx+pad,by+bh/2);
+    }
     ctx.restore();
     return out;
   };
