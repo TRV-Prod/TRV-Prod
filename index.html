@@ -9085,6 +9085,7 @@ const _SCT_ST={
   out: {l:'La subcontractor',ico:'🚚',col:'#1d4ed8',bg:'#eff6ff',bd:'#bfdbfe'},
   part:{l:'Recepție parțială',ico:'📥',col:'#b45309',bg:'#fffbeb',bd:'#fcd34d'},
   done:{l:'Finalizat',ico:'✅',col:'#15803d',bg:'#f0fdf4',bd:'#86efac'},
+  prop:{l:'Propunere',ico:'💡',col:'#b91c1c',bg:'#fef2f2',bd:'#fecaca'},
 };
 /* Reperul a plecat efectiv? Fie are data trimiterii completata manual,
    fie apare pe o shipping list. Altfel e doar coletat. */
@@ -9095,8 +9096,96 @@ function sctIsShipped(it){
   return !!str(it.dateSent)||sctHasShipping(it.id);
 }
 function sctState(){
-  if(!S.sctState)S.sctState={q:'',status:'',supplier:'',group:'',sortCol:'',sortDir:'asc',hideDone:true};
-  return S.sctState;
+  if(!S.sctState)S.sctState={q:'',status:'',supplier:'',group:'',sortCol:'',sortDir:'asc',hideDone:true,
+    months:1,showProp:true,wrap:false};
+  const s=S.sctState;
+  if(s.months==null)s.months=1;
+  if(s.showProp==null)s.showProp=true;
+  if(s.wrap==null)s.wrap=false;
+  return s;
+}
+/* ── Ordinea / latimea / vizibilitatea coloanelor (persistate local) ── */
+function _sctSaveCols(){
+  const st=sctState();
+  try{localStorage.setItem('pps_sct_cols',JSON.stringify({order:st.colOrder,w:st.colW,hidden:st.hidden,wrap:st.wrap}));}catch{}
+}
+function _sctLoadCols(){
+  const st=sctState();
+  try{
+    const d=JSON.parse(localStorage.getItem('pps_sct_cols')||'null');
+    if(d&&typeof d==='object'){
+      st.colOrder=Array.isArray(d.order)?d.order:null;
+      st.colW=d.w||{};st.hidden=Array.isArray(d.hidden)?d.hidden:[];
+      if(d.wrap!=null)st.wrap=!!d.wrap;
+    }
+  }catch{}
+}
+function _sctOrderedCols(){
+  const st=sctState();
+  const keys=SCT_COLS.map(c=>c.k);
+  let ord=Array.isArray(st.colOrder)?st.colOrder.filter(k=>keys.includes(k)):[];
+  keys.forEach(k=>{if(!ord.includes(k))ord.push(k);});
+  st.colOrder=ord;
+  const hid=Array.isArray(st.hidden)?st.hidden:[];
+  const byKey=new Map(SCT_COLS.map(c=>[c.k,c]));
+  return ord.filter(k=>!hid.includes(k)).map(k=>{
+    const c=byKey.get(k);const w=st.colW?.[k];
+    return (typeof w==='number'&&w>=30)?{...c,w}:c;
+  });
+}
+function openSctColPicker(onChange){
+  const st=sctState();
+  st.hidden=Array.isArray(st.hidden)?st.hidden:[];
+  document.getElementById('sct-col-ov')?.remove();
+  const ov=dv('');ov.id='sct-col-ov';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9500;display:flex;align-items:center;justify-content:center;padding:16px';
+  const md=dv('');md.style.cssText='background:#fff;border-radius:11px;width:min(430px,95vw);max-height:84vh;display:flex;flex-direction:column;overflow:hidden';
+  const h=dv('');h.style.cssText='padding:13px 17px;border-bottom:2px solid var(--border);display:flex;align-items:center;gap:10px';
+  h.innerHTML='<b style="font-size:14.5px;color:#1e3a5f;flex:1">⚙ Coloane afișate</b>';
+  const cl=el('button');cl.textContent='✕';
+  cl.style.cssText='border:none;background:#f1f5f9;width:28px;height:28px;border-radius:6px;cursor:pointer;font-size:14px';
+  cl.addEventListener('click',()=>ov.remove());
+  h.appendChild(cl);md.appendChild(h);
+  const bd=dv('');bd.style.cssText='flex:1;overflow:auto;padding:9px 14px';
+  const draw=()=>{
+    bd.innerHTML='';
+    _sctOrderedColsAll().forEach((c,idx)=>{
+      const row=dv('');row.style.cssText='display:flex;align-items:center;gap:9px;padding:5px 2px;border-bottom:1px solid #f1f5f9';
+      const cbx=el('input');cbx.type='checkbox';cbx.checked=!st.hidden.includes(c.k);
+      cbx.style.cssText='width:15px;height:15px;cursor:pointer';
+      cbx.addEventListener('change',()=>{
+        if(cbx.checked)st.hidden=st.hidden.filter(k=>k!==c.k);
+        else if(!st.hidden.includes(c.k))st.hidden.push(c.k);
+        _sctSaveCols();onChange();
+      });
+      const lb=sp('',c.l||'(fără titlu)');
+      lb.style.cssText='flex:1;font-size:12.5px;font-weight:700;color:#334155';
+      const up=el('button');up.textContent='▲';
+      const dn=el('button');dn.textContent='▼';
+      [up,dn].forEach(b=>b.style.cssText='width:26px;height:24px;border:1px solid var(--border);background:#fff;border-radius:5px;cursor:pointer;font-size:9px');
+      const mv=(d)=>{
+        const ord=st.colOrder.slice();const i=ord.indexOf(c.k);const j=i+d;
+        if(i<0||j<0||j>=ord.length)return;
+        ord.splice(j,0,ord.splice(i,1)[0]);st.colOrder=ord;_sctSaveCols();draw();onChange();
+      };
+      up.addEventListener('click',()=>mv(-1));dn.addEventListener('click',()=>mv(1));
+      row.appendChild(cbx);row.appendChild(lb);row.appendChild(up);row.appendChild(dn);
+      bd.appendChild(row);
+    });
+  };
+  draw();md.appendChild(bd);
+  const ft=dv('');ft.style.cssText='padding:10px 14px;border-top:1px solid var(--border);display:flex;gap:8px';
+  const rs=el('button');rs.textContent='↔ Reset';
+  rs.style.cssText='padding:7px 13px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:12px;font-weight:800;cursor:pointer';
+  rs.addEventListener('click',()=>{st.colOrder=null;st.colW={};st.hidden=[];_sctSaveCols();_sctOrderedCols();draw();onChange();});
+  ft.appendChild(rs);md.appendChild(ft);
+  ov.appendChild(md);document.body.appendChild(ov);
+}
+/* toate coloanele, in ordinea curenta (inclusiv cele ascunse) */
+function _sctOrderedColsAll(){
+  _sctOrderedCols();
+  const byKey=new Map(SCT_COLS.map(c=>[c.k,c]));
+  return (sctState().colOrder||[]).map(k=>byKey.get(k)).filter(Boolean);
 }
 function sctItems(){
   if(!Array.isArray(S.sctItems)){
@@ -9155,10 +9244,75 @@ function sctIsLate(it){
   if(!est)return false;
   return est<_isoToday();
 }
+/* ── Propuneri: necesarul din Planificare Subco pentru orizontul ales ──
+   Acelasi algoritm ca in Planificare Subco (Request date <= azi + N luni).
+   Apar ca linii cu status "Propunere"; cantitatea sugerata e doar o sugestie
+   si se materializeaza intr-o pozitie reala abia cand utilizatorul scrie ceva. */
+function sctProposals(){
+  const st=sctState();
+  if(!st.showProp)return [];
+  if(!Array.isArray(S.obData)||!S.bomIdx||!Array.isArray(S.bowData))return [];
+  if(!S.subcoState)return [];
+  const prev=S.subcoState.months;
+  let plan=[];
+  try{
+    S.subcoState.months=parseInt(st.months)||1;
+    plan=buildSubcoPlan();
+  }catch(e){plan=[];}
+  finally{S.subcoState.months=prev;}
+  if(!plan.length)return [];
+  // pozitiile existente (nefinalizate) acopera deja reperul la acel subcontractor
+  const have=new Set();
+  (sctItems()||[]).forEach(it=>{
+    if(sctStatus(it)==='done')return;
+    have.add(String(it.comp||'').toUpperCase()+'||'+String(it.supplier||''));
+  });
+  const m=new Map();
+  plan.forEach(r=>{
+    const key=String(r.productNo||'').toUpperCase()+'||'+String(r.supplier||'');
+    if(have.has(key))return;
+    let e=m.get(key);
+    if(!e){e={comp:r.productNo,compName:r.prodName||'',supplier:r.supplier,
+      need:0,avail:r.avail||0,sendBy:r.sendBy||'',fps:new Set()};m.set(key,e);}
+    e.need+=r.need||0;
+    if(r.fp)e.fps.add(r.fp);
+    if(r.sendBy&&(!e.sendBy||r.sendBy<e.sendBy))e.sendBy=r.sendBy;
+  });
+  const out=[];
+  m.forEach((e,key)=>{
+    const sug=Math.round(Math.max(0,e.need-(e.avail||0))*100)/100;
+    if(sug<=0)return;
+    out.push({
+      id:'prop|'+key,_prop:true,_st:'prop',
+      comp:e.comp,compName:e.compName,supplier:e.supplier,
+      fp:[...e.fps].sort().join(', '),
+      _grp:subcoProcFor(e.supplier)||'',
+      qtyPlanned:'',qtySent:'',qtyRecv:'',
+      _sugg:sug,_need:Math.round(e.need*100)/100,_avail:e.avail||0,
+      dateSentEst:e.sendBy||'',dateSent:'',dateRecv:'',
+      _est:'',_at:0,_late:false,atts:[],
+    });
+  });
+  return out.sort((a,b)=>String(a.dateSentEst||'9999').localeCompare(String(b.dateSentEst||'9999'))
+    ||String(a.comp).localeCompare(String(b.comp)));
+}
+/* Propunerea devine pozitie reala in momentul in care se scrie o cantitate */
+function sctCreateFromProp(r,qty){
+  const it={id:sctId(),comp:r.comp||'',compName:r.compName||'',supplier:r.supplier||'',
+    group:r._grp||'',fp:r.fp||'',
+    qtyPlanned:String(qty),qtySent:'',qtyRecv:'',
+    dateSentEst:r.dateSentEst||_isoToday(),dateSent:'',dateRecvEst:'',dateRecv:'',
+    notes:'Preluat din propunerile Planificare Subco',atts:[],
+    createdBy:String(S.session?.username||''),createdTs:Date.now(),updTs:Date.now()};
+  S.sctItems=sctItems();S.sctItems.push(it);sctSave();
+  return it;
+}
+
 function sctRows(){
   const st=sctState();
   let rows=(sctItems()||[]).map(it=>({...it,_st:sctStatus(it),_est:sctRecvEst(it),
     _at:sctAtSub(it),_late:sctIsLate(it),_grp:subcoProcFor(it.supplier)||''}));
+  try{rows=rows.concat(sctProposals());}catch(e){console.warn('[SCT] propuneri:',e);}
   const q=(st.q||'').trim().toLowerCase();
   if(q)rows=rows.filter(r=>[r.comp,r.compName,r.supplier,r.fp,r.notes,r._grp]
     .some(x=>String(x||'').toLowerCase().includes(q)));
@@ -9167,14 +9321,17 @@ function sctRows(){
   if(st.group)rows=rows.filter(r=>r._grp===st.group);
   if(st.hideDone&&!st.status)rows=rows.filter(r=>r._st!=='done');
   const dir=st.sortDir==='desc'?-1:1;
+  // propunerile stau la coada, ca sa nu acopere pozitiile reale
+  const propLast=(a,b)=>(a._prop?1:0)-(b._prop?1:0);
   if(st.sortCol){
     rows.sort((a,b)=>{
+      const p=propLast(a,b);if(p)return p;
       const va=a[st.sortCol],vb=b[st.sortCol];
       if(typeof va==='number'&&typeof vb==='number')return ((va||0)-(vb||0))*dir;
       return String(va??'').localeCompare(String(vb??''),'ro',{numeric:true})*dir;
     });
   } else {
-    rows.sort((a,b)=>(b._late?1:0)-(a._late?1:0)
+    rows.sort((a,b)=>propLast(a,b)||(b._late?1:0)-(a._late?1:0)
       ||String(a._est||'9999').localeCompare(String(b._est||'9999'))
       ||String(a.comp||'').localeCompare(String(b.comp||'')));
   }
@@ -9297,6 +9454,45 @@ function renderSubcoTrack(){
   hd.appendChild(hdc);hd.appendChild(document.createTextNode('Ascunde finalizate'));
   tb.appendChild(hd);
 
+  /* Orizontul propunerilor — acelasi algoritm ca in Planificare Subco:
+     se iau comenzile cu Request date pana la azi + N luni. */
+  const hWrap=dv('');hWrap.style.cssText='display:inline-flex;align-items:center;gap:4px';
+  const hl=sp('','Propuneri:');hl.style.cssText='font-size:11.5px;font-weight:700;color:#475569';
+  hWrap.appendChild(hl);
+  [1,2,3,6,12].forEach(m=>{
+    const on=(st.months||1)===m&&st.showProp;
+    const b2=el('button');b2.textContent=(m===12?'12 L':m+' L');
+    b2.title=`Necesar cu Request date până la azi + ${m} ${m===1?'lună':'luni'}`;
+    b2.style.cssText='height:27px;min-width:36px;padding:0 8px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800;'+
+      'border:1.5px solid '+(on?'#b91c1c':'var(--border)')+';background:'+(on?'#b91c1c':'#fff')+';color:'+(on?'#fff':'#475569');
+    b2.addEventListener('click',()=>{st.months=m;st.showProp=true;rebuild();});
+    hWrap.appendChild(b2);
+  });
+  const bOff=el('button');bOff.textContent='✕';
+  bOff.title=st.showProp?'Ascunde propunerile':'Arată propunerile';
+  bOff.style.cssText='height:27px;padding:0 9px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800;'+
+    'border:1.5px solid '+(st.showProp?'var(--border)':'#b91c1c')+';background:'+(st.showProp?'#fff':'#fee2e2')+';color:#b91c1c';
+  bOff.addEventListener('click',()=>{st.showProp=!st.showProp;rebuild();});
+  hWrap.appendChild(bOff);
+  tb.appendChild(hWrap);
+
+  const colsB=el('button');colsB.textContent='⚙ Coloane';
+  colsB.style.cssText='padding:6px 12px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:12px;font-weight:800;color:#334155;cursor:pointer';
+  colsB.title='Alege ce coloane se afișează și în ce ordine (ordinea se schimbă și trăgând de ⠿ din antet)';
+  colsB.addEventListener('click',()=>openSctColPicker(()=>rebuild()));
+  tb.appendChild(colsB);
+  const wrapB=el('button');wrapB.textContent=st.wrap?'⤶ Text pe rânduri: PORNIT':'⤶ Text pe rânduri';
+  wrapB.style.cssText='padding:6px 12px;border:1.5px solid '+(st.wrap?'#7c3aed':'var(--border)')+
+    ';border-radius:7px;background:'+(st.wrap?'#f5f3ff':'#fff')+';font-size:12px;font-weight:800;color:'+
+    (st.wrap?'#6d28d9':'#334155')+';cursor:pointer';
+  wrapB.title='Afișează conținutul coloanelor pe mai multe rânduri, când nu încape';
+  wrapB.addEventListener('click',()=>{st.wrap=!st.wrap;_sctSaveCols();render();});
+  tb.appendChild(wrapB);
+  const prB=el('button');prB.textContent='🖨 Printează';
+  prB.style.cssText='padding:6px 12px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:12px;font-weight:800;color:#334155;cursor:pointer';
+  prB.addEventListener('click',()=>sctPrint(sctRows()));
+  tb.appendChild(prB);
+
   tb.appendChild(lblQueueBtn(()=>rebuild()));
   const shpB=el('button');shpB.textContent='🚚 Creează shipping list';
   shpB.style.cssText='padding:7px 14px;border:none;border-radius:7px;background:#15803d;color:#fff;font-size:12.5px;font-weight:800;cursor:pointer';
@@ -9318,13 +9514,17 @@ function renderSubcoTrack(){
   hdr.appendChild(tb);
   page.appendChild(hdr);
 
-  const scroll=dv('');scroll.style.cssText='flex:1;overflow:auto;padding:12px 14px 30px';
+  /* Cartonasele stau in afara zonei derulante, ca bara de derulare orizontala
+     a tabelului sa fie mereu vizibila la baza ecranului. */
+  const tilesBox=dv('');tilesBox.style.cssText='padding:10px 14px 0;flex-shrink:0';
+  page.appendChild(tilesBox);
+  const scroll=dv('');scroll.style.cssText='flex:1;min-height:0;display:flex;flex-direction:column;padding:10px 14px 14px';
   page.appendChild(scroll);
 
   function rebuild(keepFocus){
     const rows=sctRows();
+    tilesBox.innerHTML='';tilesBox.appendChild(sctTiles());
     scroll.innerHTML='';
-    scroll.appendChild(sctTiles());
     if(!rows.length){
       const em=dv('');em.style.cssText='padding:40px;text-align:center;color:#94a3b8;font-size:13px';
       em.textContent=sctItems().length?'Nicio poziție pentru filtrele selectate.'
@@ -9383,32 +9583,119 @@ const SCT_COLS=[
 ];
 function sctTable(rows,onChange){
   const st=sctState();
-  const wrap=dv('');wrap.style.cssText='overflow:auto;border:1px solid var(--border);border-radius:9px;background:#fff';
-  const tbl=el('table');tbl.style.cssText='border-collapse:collapse;font-size:11.5px;table-layout:fixed;min-width:100%';
-  const thead=el('thead');const hr=el('tr');hr.style.cssText='background:#1e3a5f;color:#fff';
-  SCT_COLS.forEach(c=>{
+  if(!st._colsLoaded){st._colsLoaded=true;_sctLoadCols();}
+  const COLS=_sctOrderedCols();
+  if(!document.getElementById('sct-sugg-css')){
+    const s0=el('style');s0.id='sct-sugg-css';
+    s0.textContent='.sct-sugg::placeholder{color:#dc2626;opacity:.65;font-style:italic;font-weight:800}';
+    document.head.appendChild(s0);
+  }
+  const wrapTxt=!!st.wrap;
+  const wrap=dv('');wrap.style.cssText='flex:1;min-height:0;overflow:auto;border:1px solid var(--border);border-radius:9px;background:#fff';
+  const tbl=el('table');tbl.style.cssText='border-collapse:collapse;font-size:11.5px;table-layout:fixed;width:max-content;min-width:100%';
+  const thead=el('thead');const hr=el('tr');hr.style.cssText='background:#1e3a5f;color:#fff;position:sticky;top:0;z-index:3';
+  COLS.forEach(c=>{
     const th=el('th');
+    th.dataset.sctCol=c.k;
     th.style.cssText=`padding:7px 8px;text-align:${c.n?'right':'left'};font-size:10px;font-weight:700;text-transform:uppercase;`+
-      `width:${c.w}px;min-width:${c.w}px;white-space:nowrap`+(c.k==='act'?'':';cursor:pointer');
-    th.textContent=c.l+(st.sortCol===c.k?(st.sortDir==='desc'?' ▾':' ▴'):'');
-    if(c.k!=='act')th.addEventListener('click',()=>{
-      if(st.sortCol===c.k)st.sortDir=st.sortDir==='desc'?'asc':'desc';
-      else{st.sortCol=c.k;st.sortDir='asc';}
-      onChange();
+      `width:${c.w}px;min-width:${c.w}px;max-width:${c.w}px;white-space:nowrap;overflow:hidden;position:relative;user-select:none;background:#1e3a5f`;
+    const lw=dv('');lw.style.cssText='display:flex;align-items:center;gap:4px;'+(c.n?'justify-content:flex-end;':'');
+    const grip=sp('','⠿');
+    grip.style.cssText='cursor:grab;color:rgba(255,255,255,.5);font-size:11px;letter-spacing:-1px;flex-shrink:0';
+    grip.title='Trageți pentru a muta coloana';
+    lw.appendChild(grip);
+    const lbl=sp('',c.l+(st.sortCol===c.k?(st.sortDir==='desc'?' ▾':' ▴'):''));
+    lw.appendChild(lbl);th.appendChild(lw);
+    if(c.k!=='act'){
+      lbl.style.cursor='pointer';lbl.title='Click pentru sortare';
+      lbl.addEventListener('click',()=>{
+        if(st.sortCol===c.k)st.sortDir=st.sortDir==='desc'?'asc':'desc';
+        else{st.sortCol=c.k;st.sortDir='asc';}
+        onChange();
+      });
+    }
+    // redimensionare
+    const rh=dv('');
+    rh.style.cssText='position:absolute;top:0;right:0;width:7px;height:100%;cursor:col-resize;z-index:4';
+    rh.title='Trageți pentru lățime · dublu-click = lățime implicită';
+    rh.addEventListener('pointerdown',ev=>{
+      ev.preventDefault();ev.stopPropagation();
+      const x0=ev.clientX,w0=th.getBoundingClientRect().width;
+      const move=e=>{
+        const nw=Math.max(34,Math.round(w0+(e.clientX-x0)));
+        st.colW=st.colW||{};st.colW[c.k]=nw;
+        tbl.querySelectorAll(`[data-sct-col="${c.k}"]`)
+           .forEach(x=>{x.style.width=x.style.minWidth=x.style.maxWidth=nw+'px';});
+      };
+      const up=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);
+        document.body.style.cursor='';_sctSaveCols();};
+      document.body.style.cursor='col-resize';
+      document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);
+    });
+    rh.addEventListener('dblclick',ev=>{
+      ev.stopPropagation();
+      const def=(SCT_COLS.find(x=>x.k===c.k)||{}).w||110;
+      st.colW=st.colW||{};st.colW[c.k]=def;_sctSaveCols();onChange();
+    });
+    th.appendChild(rh);
+    // reordonare prin tragere
+    grip.addEventListener('pointerdown',ev=>{
+      ev.preventDefault();ev.stopPropagation();
+      let lastTh=null,lastAfter=false,moved=false;
+      const clear=()=>{if(lastTh){lastTh.style.borderLeft='';lastTh.style.borderRight='';}};
+      const move=e=>{
+        if(!moved){moved=true;th.style.opacity='.45';document.body.style.cursor='grabbing';}
+        const at=document.elementFromPoint(e.clientX,e.clientY);
+        const tgt=at&&at.closest?at.closest('th[data-sct-col]'):null;
+        if(!tgt||tgt===th){clear();lastTh=null;return;}
+        const rc=tgt.getBoundingClientRect();
+        const after=(e.clientX-rc.left)>rc.width/2;
+        if(tgt!==lastTh||after!==lastAfter){
+          clear();tgt.style[after?'borderRight':'borderLeft']='3px solid #60a5fa';
+          lastTh=tgt;lastAfter=after;
+        }
+      };
+      const up=()=>{
+        document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);
+        document.body.style.cursor='';th.style.opacity='';
+        const tgt=lastTh,after=lastAfter;clear();
+        if(moved&&tgt){
+          const to=tgt.dataset.sctCol;
+          const cur=(st.colOrder||[]).slice();
+          const fi=cur.indexOf(c.k);
+          if(fi>=0){
+            cur.splice(fi,1);
+            const ti=cur.indexOf(to);
+            if(ti>=0){cur.splice(after?ti+1:ti,0,c.k);st.colOrder=cur;_sctSaveCols();}
+          }
+          onChange();
+        }
+      };
+      document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);
     });
     hr.appendChild(th);
   });
   thead.appendChild(hr);tbl.appendChild(thead);
   const tb2=el('tbody');
   rows.forEach((r,i)=>{
-    const it=(sctItems()||[]).find(x=>x.id===r.id);
+    const it=r._prop?null:(sctItems()||[]).find(x=>x.id===r.id);
     const tr=el('tr');
-    tr.style.cssText=`border-bottom:1px solid #f1f5f9;background:${r._late?'#fef2f2':(i%2?'#f8fafc':'#fff')}`;
-    SCT_COLS.forEach(c=>{
+    tr.style.cssText=`border-bottom:1px solid #f1f5f9;background:${
+      r._prop?'#fffafa':(r._late?'#fef2f2':(i%2?'#f8fafc':'#fff'))}`;
+    if(r._prop)tr.style.boxShadow='inset 3px 0 0 #fca5a5';
+    COLS.forEach(c=>{
       const td=el('td');
+      td.dataset.sctCol=c.k;
       td.style.cssText=`padding:4px 8px;width:${c.w}px;min-width:${c.w}px;max-width:${c.w}px;`+
-        `text-align:${c.n?'right':'left'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap`+
+        `text-align:${c.n?'right':'left'};overflow:hidden;`+
+        (wrapTxt?'white-space:normal;word-break:break-word;vertical-align:top'
+                :'text-overflow:ellipsis;white-space:nowrap')+
         (c.n?';font-family:monospace;font-weight:700':'');
+      if(r._prop&&['qtySent','qtyRecv','dateSent','dateRecv','dateSentEst','atts','lbl'].includes(c.k)){
+        td.style.opacity='.35';
+        if(c.k==='dateSentEst'){td.style.opacity='.75';td.textContent=_fmtIso(r.dateSentEst);}
+        tr.appendChild(td);return;
+      }
       if(c.k==='lbl'){
         // 🖨 la inceput de linie: pune eticheta in coada; daca lipseste
         // cantitatea trimisa, o cere si o scrie si in tabel
@@ -9445,8 +9732,28 @@ function sctTable(rows,onChange){
         }
         td.style.cursor='pointer';
         td.style.userSelect='none';
-        attachLongPress(td,()=>sctAttPopover(it,td));
+        if(it)attachLongPress(td,()=>sctAttPopover(it,td));
         _attachItemCtx(td,String(r.comp||''));
+      } else if(r._prop&&c.k==='qtyPlanned'){
+        /* Sugestie: cantitatea necesara, cu rosu si estompat. Daca utilizatorul
+           scrie ceva, propunerea devine pozitie reala cu statusul Planificat. */
+        const inp=el('input');inp.type='text';inp.inputMode='decimal';inp.className='sct-sugg';
+        inp.value='';inp.placeholder=fmtN(r._sugg);
+        inp.title=`Necesar ${fmtN(r._need)} − disponibil ${fmtN(r._avail)} = ${fmtN(r._sugg)}\n`+
+          'Scrieți o cantitate (sau dublu-click pentru a prelua sugestia) → devine poziție planificată.';
+        inp.style.cssText='width:100%;height:23px;padding:0 5px;border:1.5px dashed #fca5a5;border-radius:4px;'+
+          'font-size:11px;font-weight:800;text-align:right;font-family:monospace;background:#fff5f5;color:#b91c1c';
+        const take=(v)=>{
+          const q=sctNum(v);
+          if(!(q>0)){showToast('Introduceți o cantitate mai mare decât 0','err',2500);return;}
+          sctCreateFromProp(r,q);
+          showToast('✓ '+r.comp+' adăugat ca poziție planificată','ok',2600);
+          onChange();
+        };
+        inp.addEventListener('change',()=>{if(inp.value.trim())take(inp.value);});
+        inp.addEventListener('dblclick',()=>take(r._sugg));
+        inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();inp.blur();}});
+        td.style.padding='2px 5px';td.appendChild(inp);
       } else if(['qtyPlanned','qtySent','qtyRecv'].includes(c.k)){
         const inp=el('input');inp.type='text';inp.inputMode='decimal';
         inp.value=(it&&it[c.k]!=null&&it[c.k]!=='')?String(it[c.k]):'';
@@ -9499,6 +9806,12 @@ function sctTable(rows,onChange){
         td.appendChild(b);
       } else if(c.k==='act'){
         const wrapA=dv('');wrapA.style.cssText='display:flex;gap:4px';
+        if(r._prop){
+          const b=el('button');b.textContent='＋';b.title='Preia propunerea ca poziție planificată';
+          b.style.cssText='width:24px;height:23px;border:1.5px solid #b91c1c;border-radius:5px;background:#fff;color:#b91c1c;cursor:pointer;font-size:12px;font-weight:900';
+          b.addEventListener('click',()=>{sctCreateFromProp(r,r._sugg);showToast('✓ Adăugat ca poziție planificată','ok',2400);onChange();});
+          wrapA.appendChild(b);td.style.padding='2px 5px';td.appendChild(wrapA);tr.appendChild(td);return;
+        }
         const mk=(ico,title,col,fn)=>{
           const b=el('button');b.textContent=ico;b.title=title;
           b.style.cssText=`width:24px;height:23px;border:1.5px solid ${col};border-radius:5px;background:#fff;cursor:pointer;font-size:11px`;
@@ -9530,6 +9843,54 @@ function sctTable(rows,onChange){
   tbl.appendChild(tb2);
   wrap.appendChild(tbl);
   return wrap;
+}
+
+/* ── Raport printabil: evidenta subcontractarilor active ── */
+function sctPrint(rows){
+  const st=sctState();
+  const COLS=_sctOrderedCols().filter(c=>!['lbl','act','atts'].includes(c.k));
+  const list=(rows||[]).filter(r=>r._st!=='done');
+  if(!list.length){showToast('Nimic de printat','err',2200);return;}
+  const esc=t=>String(t==null?'':t).replace(/[&<>]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[m]));
+  const cell=(r,c)=>{
+    if(c.k==='_st')return (_SCT_ST[r._st]?.l)||'';
+    if(c.k==='_est')return _fmtIso(r._est);
+    if(['dateSentEst','dateSent','dateRecv'].includes(c.k))return _fmtIso(r[c.k]);
+    if(c.k==='qtyPlanned'&&r._prop)return fmtN(r._sugg)+' (sugestie)';
+    if(c.n)return (r[c.k]===''||r[c.k]==null)?'':fmtN(sctNum(r[c.k]));
+    return r[c.k]==null?'':String(r[c.k]);
+  };
+  const trs=list.slice(0,3000).map(r=>'<tr'+(r._late?' class="late"':(r._prop?' class="prop"':''))+'>'+
+    COLS.map(c=>`<td class="${c.n?'n':''}">${esc(cell(r,c))}</td>`).join('')+'</tr>').join('');
+  const nAt=list.filter(r=>r._st==='out'||r._st==='part').length;
+  const sub=`${list.length} poziții active · ${nAt} la subcontractori · `+
+    `${list.filter(r=>r._late).length} întârziate · ${list.filter(r=>r._prop).length} propuneri · `+
+    `generat ${new Date().toLocaleString('ro-RO')}`;
+  const w=window.open('','_blank');
+  if(!w){showToast('Permiteți pop-up-urile pentru printare','err',3000);return;}
+  w.document.write(`<!doctype html><html lang="ro"><head><meta charset="utf-8">
+  <title>Raport de evidenta subcontractari active</title><style>
+  @page{size:A4 landscape;margin:8mm}
+  body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;padding:10px;color:#0f172a}
+  ${PRINT_HEAD_CSS}
+  table{width:100%;border-collapse:collapse;font-size:8.5px}
+  th{background:#1e3a5f;color:#fff;padding:4px 5px;text-align:left;font-size:7.5px;text-transform:uppercase}
+  td{padding:3px 5px;border-bottom:1px solid #e5e7eb;word-break:break-word}
+  td.n{text-align:right;font-family:monospace}
+  tr.late td{color:#b91c1c;font-weight:800}
+  tr.prop td{color:#b91c1c;font-style:italic}
+  tr{page-break-inside:avoid}
+  thead{display:table-header-group}
+  .noprint{margin-bottom:9px}
+  button{padding:7px 15px;border:none;border-radius:6px;background:#1d4ed8;color:#fff;font-weight:800;cursor:pointer;margin-right:6px}
+  @media print{.noprint{display:none!important}}
+  </style></head><body>
+  <div class="noprint"><button onclick="window.print()">🖨 Printează / PDF</button>
+  <button style="background:#f1f5f9;color:#334155" onclick="window.close()">Închide</button></div>
+  ${printHeaderHtml('Raport de evidenta subcontractari active',sub)}
+  <table><thead><tr>${COLS.map(c=>'<th>'+esc(c.l||'')+'</th>').join('')}</tr></thead><tbody>${trs}</tbody></table>
+  </body></html>`);
+  w.document.close();
 }
 
 /* ── Propuneri de repere pentru o grupa de subcontractare ── */
@@ -10166,6 +10527,39 @@ function openShippingList(existing){
   grid.appendChild(fld('Telefon','phone',''));
   grid.appendChild(fld('Observații','notes','',true));
   top.appendChild(grid);
+  /* Selectorul de subcontractor: odata ales, in stanga raman doar componentele lui */
+  const supPick=dv('');supPick.style.cssText='margin-top:9px;display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+  const spl=sp('','Subcontractor:');
+  spl.style.cssText='font-size:10px;font-weight:800;color:#64748b;text-transform:uppercase';
+  supPick.appendChild(spl);
+  const supSel=el('select');
+  supSel.style.cssText=`height:${touch?38:31}px;border:1.5px solid #7c3aed;border-radius:7px;padding:0 9px;`+
+    `font-size:${touch?14:12.5}px;font-weight:800;color:#5b21b6;background:#faf5ff;min-width:220px`;
+  supSel.title='Filtrează componentele planificate după subcontractor';
+  supPick.appendChild(supSel);
+  const supCnt=sp('','');supCnt.style.cssText='font-size:11px;font-weight:700;color:#64748b';
+  supPick.appendChild(supCnt);
+  top.appendChild(supPick);
+  let supFilter=L.supplier||'';
+  supSel.addEventListener('change',()=>{
+    supFilter=supSel.value;
+    L.supplier=supFilter;                 // se retine pe lista
+    markDirty();drawAll();
+  });
+  const fillSupSel=(positions)=>{
+    const sups=[...new Set(positions.map(x=>x.it.supplier).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ro'));
+    if(supFilter&&!sups.includes(supFilter))sups.push(supFilter);
+    const cur=supFilter;
+    supSel.innerHTML='';
+    const o0=el('option');o0.value='';o0.textContent='— toți subcontractorii —';supSel.appendChild(o0);
+    sups.forEach(s2=>{
+      const n=positions.filter(x=>x.it.supplier===s2).length;
+      const o=el('option');o.value=s2;o.textContent=s2+(n?`  (${n})`:'');
+      if(cur===s2)o.selected=true;supSel.appendChild(o);
+    });
+    supSel.value=cur||'';
+  };
+
   const supBar=dv('');supBar.style.cssText='margin-top:9px;display:flex;gap:7px;align-items:center;flex-wrap:wrap;min-height:24px';
   top.appendChild(supBar);
   md.appendChild(top);
@@ -10506,13 +10900,18 @@ function openShippingList(existing){
 
   function drawAll(){
     const pos=shpOpenPositions();
+    fillSupSel(pos);
     // componentele deja incarcate integral nu mai apar in stanga
-    const list=pos.filter(x=>restOf(x)>0||lineFor(x.it.id));
+    let list=pos.filter(x=>restOf(x)>0||lineFor(x.it.id));
+    if(supFilter)list=list.filter(x=>x.it.supplier===supFilter||lineFor(x.it.id));
+    supCnt.textContent=supFilter?`${list.length} componente pentru ${supFilter}`
+                                :`${list.length} componente, toți subcontractorii`;
     left.body.innerHTML='';
-    left.head.textContent=`Planificate · netrimise (${list.length})`;
+    left.head.textContent=`Planificate · netrimise (${list.length})`+(supFilter?` · ${supFilter}`:'');
     if(!list.length){
       const e=dv('');e.style.cssText='padding:22px 10px;text-align:center;color:#94a3b8;font-size:12px';
-      e.textContent='Nicio poziție planificată și netrimisă. Adaugă poziții din registrul Subcontractări.';
+      e.textContent=supFilter?`Nicio poziție planificată și netrimisă pentru ${supFilter}.`
+        :'Nicio poziție planificată și netrimisă. Adaugă poziții din registrul Subcontractări.';
       left.body.appendChild(e);
     } else {
       let curSup=null;
@@ -10569,7 +10968,12 @@ function openShippingArchive(){
       const c=dv('');c.style.cssText='border:1.5px solid var(--border);border-radius:9px;padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap';
       const q=L.lines?.reduce((a,x)=>a+(x.qty||0),0)||0;
       const info=dv('');info.style.cssText='font-size:12px;color:#334155;line-height:1.5';
-      info.innerHTML=`<b style="font-size:13px;color:#1e3a5f">${L.no}</b>`+
+      // subcontractorii listei: cel ales la creare, altfel cei din liniile încărcate
+      const supsL=[...new Set((L.lines||[]).map(x=>x.supplier).filter(Boolean))];
+      const supTxt=supsL.length?(supsL.length>2?supsL.slice(0,2).join(', ')+' +'+(supsL.length-2):supsL.join(', '))
+                               :(L.supplier||'');
+      info.innerHTML=`<b style="font-size:13px;color:#1e3a5f">${L.no} din ${_fmtIso(L.date)}</b>`+
+        (supTxt?` <b style="font-size:13px;color:#5b21b6">${supTxt}</b>`:'')+
         (L.closed?' <span style="font-size:9.5px;font-weight:800;color:#b45309;background:#fffbeb;border:1px solid #fcd34d;border-radius:5px;padding:1px 6px">închisă</span>':
                   ' <span style="font-size:9.5px;font-weight:800;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;padding:1px 6px">în lucru</span>')+
         `<div style="color:#64748b;font-size:11px;margin-top:2px">${_fmtIso(L.date)} · ${L.truck?.plate||'camion nespecificat'}`+
