@@ -9459,21 +9459,28 @@ function renderSubcoTrack(){
   const hWrap=dv('');hWrap.style.cssText='display:inline-flex;align-items:center;gap:4px';
   const hl=sp('','Propuneri:');hl.style.cssText='font-size:11.5px;font-weight:700;color:#475569';
   hWrap.appendChild(hl);
+  const monBtns=[];
+  const paintMon=()=>{
+    monBtns.forEach(({b,m})=>{
+      const on=(m==='off')?!st.showProp:((st.months||1)===m&&st.showProp);
+      b.style.border='1.5px solid '+(on?'#b91c1c':'var(--border)');
+      b.style.background=on?(m==='off'?'#fee2e2':'#b91c1c'):'#fff';
+      b.style.color=on?(m==='off'?'#b91c1c':'#fff'):(m==='off'?'#b91c1c':'#475569');
+    });
+  };
   [1,2,3,6,12].forEach(m=>{
-    const on=(st.months||1)===m&&st.showProp;
     const b2=el('button');b2.textContent=(m===12?'12 L':m+' L');
     b2.title=`Necesar cu Request date până la azi + ${m} ${m===1?'lună':'luni'}`;
-    b2.style.cssText='height:27px;min-width:36px;padding:0 8px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800;'+
-      'border:1.5px solid '+(on?'#b91c1c':'var(--border)')+';background:'+(on?'#b91c1c':'#fff')+';color:'+(on?'#fff':'#475569');
-    b2.addEventListener('click',()=>{st.months=m;st.showProp=true;rebuild();});
-    hWrap.appendChild(b2);
+    b2.style.cssText='height:27px;min-width:36px;padding:0 8px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800';
+    b2.addEventListener('click',()=>{st.months=m;st.showProp=true;paintMon();rebuild();});
+    monBtns.push({b:b2,m});hWrap.appendChild(b2);
   });
   const bOff=el('button');bOff.textContent='✕';
-  bOff.title=st.showProp?'Ascunde propunerile':'Arată propunerile';
-  bOff.style.cssText='height:27px;padding:0 9px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800;'+
-    'border:1.5px solid '+(st.showProp?'var(--border)':'#b91c1c')+';background:'+(st.showProp?'#fff':'#fee2e2')+';color:#b91c1c';
-  bOff.addEventListener('click',()=>{st.showProp=!st.showProp;rebuild();});
-  hWrap.appendChild(bOff);
+  bOff.title='Arată / ascunde propunerile';
+  bOff.style.cssText='height:27px;padding:0 9px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:800';
+  bOff.addEventListener('click',()=>{st.showProp=!st.showProp;paintMon();rebuild();});
+  monBtns.push({b:bOff,m:'off'});hWrap.appendChild(bOff);
+  paintMon();
   tb.appendChild(hWrap);
 
   const colsB=el('button');colsB.textContent='⚙ Coloane';
@@ -9481,13 +9488,6 @@ function renderSubcoTrack(){
   colsB.title='Alege ce coloane se afișează și în ce ordine (ordinea se schimbă și trăgând de ⠿ din antet)';
   colsB.addEventListener('click',()=>openSctColPicker(()=>rebuild()));
   tb.appendChild(colsB);
-  const wrapB=el('button');wrapB.textContent=st.wrap?'⤶ Text pe rânduri: PORNIT':'⤶ Text pe rânduri';
-  wrapB.style.cssText='padding:6px 12px;border:1.5px solid '+(st.wrap?'#7c3aed':'var(--border)')+
-    ';border-radius:7px;background:'+(st.wrap?'#f5f3ff':'#fff')+';font-size:12px;font-weight:800;color:'+
-    (st.wrap?'#6d28d9':'#334155')+';cursor:pointer';
-  wrapB.title='Afișează conținutul coloanelor pe mai multe rânduri, când nu încape';
-  wrapB.addEventListener('click',()=>{st.wrap=!st.wrap;_sctSaveCols();render();});
-  tb.appendChild(wrapB);
   const prB=el('button');prB.textContent='🖨 Printează';
   prB.style.cssText='padding:6px 12px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:12px;font-weight:800;color:#334155;cursor:pointer';
   prB.addEventListener('click',()=>sctPrint(sctRows()));
@@ -9590,7 +9590,13 @@ function sctTable(rows,onChange){
     s0.textContent='.sct-sugg::placeholder{color:#dc2626;opacity:.65;font-style:italic;font-weight:800}';
     document.head.appendChild(s0);
   }
-  const wrapTxt=!!st.wrap;
+  /* Textul se desface pe mai multe randuri automat, pe coloanele ingustate
+     sub latimea lor implicita (acolo unde continutul nu mai incape). */
+  const DEFW=new Map(SCT_COLS.map(c=>[c.k,c.w]));
+  const isWrapped=(k)=>{
+    const w=st.colW?.[k];
+    return typeof w==='number'&&w<(DEFW.get(k)||110);
+  };
   const wrap=dv('');wrap.style.cssText='flex:1;min-height:0;overflow:auto;border:1px solid var(--border);border-radius:9px;background:#fff';
   const tbl=el('table');tbl.style.cssText='border-collapse:collapse;font-size:11.5px;table-layout:fixed;width:max-content;min-width:100%';
   const thead=el('thead');const hr=el('tr');hr.style.cssText='background:#1e3a5f;color:#fff;position:sticky;top:0;z-index:3';
@@ -9628,7 +9634,9 @@ function sctTable(rows,onChange){
            .forEach(x=>{x.style.width=x.style.minWidth=x.style.maxWidth=nw+'px';});
       };
       const up=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);
-        document.body.style.cursor='';_sctSaveCols();};
+        document.body.style.cursor='';_sctSaveCols();
+        // re-randare: coloana ingustata trece pe text pe mai multe randuri
+        onChange();};
       document.body.style.cursor='col-resize';
       document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);
     });
@@ -9688,8 +9696,8 @@ function sctTable(rows,onChange){
       td.dataset.sctCol=c.k;
       td.style.cssText=`padding:4px 8px;width:${c.w}px;min-width:${c.w}px;max-width:${c.w}px;`+
         `text-align:${c.n?'right':'left'};overflow:hidden;`+
-        (wrapTxt?'white-space:normal;word-break:break-word;vertical-align:top'
-                :'text-overflow:ellipsis;white-space:nowrap')+
+        (isWrapped(c.k)?'white-space:normal;word-break:break-word;vertical-align:top'
+                       :'text-overflow:ellipsis;white-space:nowrap')+
         (c.n?';font-family:monospace;font-weight:700':'');
       if(r._prop&&['qtySent','qtyRecv','dateSent','dateRecv','dateSentEst','atts','lbl'].includes(c.k)){
         td.style.opacity='.35';
