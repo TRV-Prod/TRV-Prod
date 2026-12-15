@@ -2085,7 +2085,16 @@ async function loadScanariFromIDB(){
 }
 
 // ── Upload raw XLSX binary to Supabase ──
+function _scanMonthKeys(months){
+  if(!months)return [];
+  if(months instanceof Map)return [...months.keys()];
+  if(months instanceof Set)return [...months];
+  if(Array.isArray(months))return months.map(x=>Array.isArray(x)?x[0]:x).filter(x=>typeof x==='string');
+  return [];
+}
 async function sbUploadScanariRaw(cfg, buf, ts, rowCount, months){
+  // meta trebuie sa ramana un fisier mic: doar lunile, numarul de randuri si data
+  months=_scanMonthKeys(months).sort();
   // 1. Upload binary XLSX
   const xlsxBlob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   const url=`${cfg.url}/storage/v1/object/${cfg.bucket}/data-scanari.xlsx`;
@@ -2096,9 +2105,17 @@ async function sbUploadScanariRaw(cfg, buf, ts, rowCount, months){
              'cache-control':'no-cache, max-age=0'},
     body:xlsxBlob,cache:'no-store'
   });
-  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(`Supabase upload scanari.xlsx: ${r.status} ${e.error||e.message||''}`);}
+  if(!r.ok){
+    const e=await r.json().catch(()=>({}));
+    const mb=(xlsxBlob.size/1048576).toFixed(1);
+    const txt=String(e.error||e.message||'');
+    if(r.status===413||/payload too large|exceeded the maximum/i.test(txt))
+      throw new Error(`fișierul are ${mb} MB și depășește limita bucket-ului Supabase. `+
+        `Măriți „File size limit" din Storage → Settings (sau în setările bucket-ului pps-trv).`);
+    throw new Error(`Supabase upload scanari.xlsx (${mb} MB): ${r.status} ${txt}`);
+  }
   // 2. Upload small meta JSON
-  await sbUpload(cfg,'data-scanari-meta.json',{ts, rowCount, months:[...months].sort()});
+  await sbUpload(cfg,'data-scanari-meta.json',{ts, rowCount:rowCount||0, months});
   return true;
 }
 
@@ -4173,7 +4190,9 @@ async function _applyAndSyncFile(key,rows){
   if(S.sbCfg&&S.session?.role==='admin'){
     try{
       if(key==='scanari'){
-        await sbUploadScanariRaw(S.sbCfg,rows,ts);
+        // fara fisierul binar original nu putem urca .xlsx; actualizam doar meta
+        await sbUpload(S.sbCfg,'data-scanari-meta.json',
+          {ts,rowCount:(rows||[]).length,months:[...splitScanByMonth(rows||[]).keys()].sort()});
       } else if(key==='molist'){
         await sbUpload(S.sbCfg,'data-molist-meta.json',{ts,rows:rows.length});
       } else {
@@ -5034,7 +5053,8 @@ function renderFisiereTab(){
           if(S.sbCfg&&S.session?.role==='admin'){
             lbl.innerHTML='';lbl.appendChild(el('span','spin-sm'));lbl.appendChild(document.createTextNode(' Upload Supabase (.xlsx)...'));
             try{
-              const months=splitScanByMonth(rows);
+              // DOAR cheile de luna — altfel meta ar contine toate randurile
+              const months=[...splitScanByMonth(rows).keys()].sort();
               await sbUploadScanariRaw(S.sbCfg,buf,ts,rows.length,months);
             }catch(e){console.warn('Supabase scanari upload:',e);showToast('⚠ Supabase upload esuat: '+e.message,'err',5000);}
           }
