@@ -6764,6 +6764,69 @@ function rowPlanStatus(row){
 }
 
 /* Add qty to plan — allows adding to partially or unplanned rows */
+/* Dialog generic „câte bucăți?" (folosit la trimiterea unei componente în Plan) */
+function askPlanQty({title,code,name,info,def,max,onOk}){
+  document.getElementById('ask-qty-ov')?.remove();
+  const ov=dv('');ov.id='ask-qty-ov';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10070;display:flex;align-items:center;justify-content:center;padding:16px';
+  const md=dv('');md.style.cssText='background:#fff;border-radius:12px;width:min(430px,96vw);overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.4)';
+  const h=dv('');h.style.cssText='padding:13px 16px;background:#1e3a5f;color:#fff;font-size:14px;font-weight:900';
+  h.textContent=title||'Ce cantitate?';md.appendChild(h);
+  const bd=dv('');bd.style.cssText='padding:14px 16px';
+  const inf=dv('');inf.style.cssText='font-size:12.5px;color:#334155;line-height:1.7;margin-bottom:11px';
+  inf.innerHTML=`<b style="font-family:ui-monospace,monospace;font-size:14px">${code||''}</b>`+
+    (name?`<br>${name}`:'')+(info?`<br><span style="color:#64748b">${info}</span>`:'');
+  bd.appendChild(inf);
+  const i=el('input');i.type='text';i.inputMode='decimal';i.value=def!=null?String(def):'';
+  i.style.cssText='width:100%;height:42px;padding:0 12px;border:2px solid #1d4ed8;border-radius:8px;'+
+    'font-size:19px;font-weight:900;text-align:right;font-family:ui-monospace,monospace';
+  bd.appendChild(i);md.appendChild(bd);
+  const ft=dv('');ft.style.cssText='padding:11px 16px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end';
+  const close=()=>ov.remove();
+  const mk=(t,col,bg,fn)=>{const b=el('button');b.textContent=t;
+    b.style.cssText=`padding:9px 17px;border:1.5px solid ${col};border-radius:8px;background:${bg};color:${bg==='#fff'?col:'#fff'};font-size:12.5px;font-weight:800;cursor:pointer`;
+    b.addEventListener('click',fn);ft.appendChild(b);return b;};
+  mk('Renunță','#cbd5e1','#fff',close);
+  const ok=()=>{
+    const q=parseFloat(String(i.value).replace(',','.'));
+    if(!(q>0)){i.focus();i.select();showToast('Introduceți o cantitate mai mare decât 0','err',2300);return;}
+    if(max&&q>max&&!confirm(`Cantitatea ${fmtN(q)} depășește necesarul de ${fmtN(max)}. Continuați?`))return;
+    close();onOk(q);
+  };
+  mk('✓ Adaugă în Plan','#15803d','#15803d',ok);
+  i.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();ok();}else if(e.key==='Escape')close();});
+  md.appendChild(ft);ov.appendChild(md);
+  ov.addEventListener('mousedown',e=>{if(e.target===ov)close();});
+  document.body.appendChild(ov);
+  setTimeout(()=>{i.focus();i.select();},60);
+}
+/* Trimite o componentă (WE / PA / AS / EX) din Planificare Subco în Planificare */
+function subcoSendToPlan(r){
+  const code=String(r.productNo||'').trim();
+  if(!code){showToast('Componentă necunoscută','err',2200);return;}
+  const need=Math.max(0,Math.round(((r.need||0)-(r.avail||0))*100)/100);
+  const already=S.planData?.get(code)?.totalQty||0;
+  askPlanQty({
+    title:'Câte bucăți vrei să prelucrezi?',
+    code,
+    name:r.prodName||(S.stockIdx?.get(code)?.name)||'',
+    info:`necesar ${fmtN(r.need||0)} · disponibil ${fmtN(r.avail||0)}`+
+         (r.supplier?` · pentru ${r.supplier}`:'')+
+         (already?` · deja în plan ${fmtN(already)}`:''),
+    def:need>0?need:(r.need||0),
+    onOk:(q)=>{
+      const res=addToPlan(code,q);
+      if(res?.warn){alert(res.msg);return;}
+      savePlan();
+      try{updatePlanStatsBar();}catch(e){}
+      showToast(`✓ ${fmtN(q)} buc ${code} adăugate în Planificare`,'ok',2800);
+      const pw=document.getElementById('plan-table-wrap');
+      if(pw)renderPlanPage(pw);
+      try{render();}catch(e){}
+    }
+  });
+}
+
 function addToPlan(itemNo, qty, fromObRow){
   if(!qty||qty<=0) return{warn:false};
 
@@ -12344,6 +12407,17 @@ function _subcoRenderTable(page,allRows,COLS0,mode){
               td.appendChild(n);
             } else if(r._child){
               td.style.paddingLeft='22px';td.style.color='#64748b';td.style.fontWeight='600';
+            }
+            /* Buton „→ Plan": componenta intră în Planificare cu cantitatea cerută */
+            if(!r._child&&String(r.productNo||'')){
+              const pb=el('button');pb.textContent='→';
+              pb.title=`Adaugă ${r.productNo} în Planificare (te întreb ce cantitate)`;
+              pb.style.cssText='margin-left:5px;width:19px;height:17px;line-height:1;padding:0;'+
+                'border:1.5px solid #15803d;border-radius:4px;background:#f0fdf4;color:#15803d;'+
+                'font-size:11px;font-weight:900;cursor:pointer;vertical-align:middle;flex-shrink:0';
+              pb.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();subcoSendToPlan(r);});
+              pb.addEventListener('dblclick',e=>e.stopPropagation());
+              td.appendChild(pb);
             }
             _attachItemCtx(td,String(r[c.k]||''));
           } else if(c.k==='fp'){
