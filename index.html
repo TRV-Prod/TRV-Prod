@@ -14274,11 +14274,18 @@ function planLoadDate(itemNo){
    acelasi subcontractor (pentru reperele de subco), altfel acelasi client. */
 function planGroupKey(itemNo){
   const plan=S.planData?.get(itemNo);
-  if(!plan||!plan.entries?.length)return '';
-  const sups=[...new Set(plan.entries.filter(e=>e._subco).map(e=>String(e._subcoSup||'').trim()).filter(Boolean))];
-  if(sups.length&&plan.entries.every(e=>e._subco))return 'SUB|'+sups.sort().join(',');
-  const cli=[...new Set(plan.entries.map(e=>String(e.customer||'').trim()).filter(Boolean))].sort().join(',');
-  return cli?'CLI|'+cli:'';
+  if(!plan||!Array.isArray(plan.entries)||!plan.entries.length)return '';
+  // exact textul din coloana Client (aceeasi formula ca la randare), normalizat
+  const cli=[...new Set(plan.entries.map(e=>String(e.customer||'').trim()).filter(Boolean))].join(', ');
+  return cli?'CLI|'+cli.toUpperCase():'';
+}
+/* Reperele cu acelasi text in coloana Client */
+function planGroupItems(itemNo){
+  const key=planGroupKey(itemNo);
+  if(!key)return [itemNo];
+  const out=[];
+  for(const k of S.planData.keys())if(planGroupKey(k)===key)out.push(k);
+  return out;
 }
 /* Propaga data de incarcare catre toate reperele aceluiasi client / subcontractor.
    Se completeaza randurile fara data proprie si cele care aveau vechea data a grupului. */
@@ -14293,7 +14300,7 @@ function planLoadChoice(anchor,itemNo,groupKey,others,onAll,onOne,isFixed){
     'left:'+Math.max(8,Math.min(window.innerWidth-282,r.left-60))+'px;'+
     'top:'+Math.min(window.innerHeight-150,r.bottom+5)+'px';
   const t=dv('');t.style.cssText='font-size:11px;color:#475569;font-weight:700;margin-bottom:7px;line-height:1.45';
-  t.innerHTML=`Aplic data la <b>${groupKey.slice(4)}</b>?<br><span style="color:#94a3b8;font-weight:600">${others} ${others===1?'alt reper':'alte repere'} în grup</span>`;
+  t.innerHTML=`Aplic data tuturor reperelor cu clientul <b>${groupKey.slice(4)}</b>?<br><span style="color:#94a3b8;font-weight:600">${others} ${others===1?'alt reper':'alte repere'} în grup</span>`;
   pop.appendChild(t);
   let done=false;
   const fin=(fn)=>{if(done)return;done=true;pop.remove();document.removeEventListener('mousedown',off,true);fn();};
@@ -14309,19 +14316,13 @@ function planLoadChoice(anchor,itemNo,groupKey,others,onAll,onOne,isFixed){
   document.body.appendChild(pop);
   setTimeout(()=>bAll.focus(),40);
 }
-function planGroupSize(itemNo){
-  const key=planGroupKey(itemNo);
-  if(!key)return 1;
-  let n=0;for(const k of S.planData.keys())if(planGroupKey(k)===key)n++;
-  return n;
-}
+function planGroupSize(itemNo){return planGroupItems(itemNo).length;}
 function planLoadPropagate(itemNo,newDate,oldDate){
   const key=planGroupKey(itemNo);
   if(!key)return 0;
   let n=0;
-  for(const other of S.planData.keys()){
+  for(const other of planGroupItems(itemNo)){
     if(other===itemNo)continue;
-    if(planGroupKey(other)!==key)continue;
     if(S.planLoadFix&&S.planLoadFix[other])continue;   // reper cu data proprie
     const cur=S.planLoad[other];
     if(cur&&cur!==oldDate)continue;          // data pusa manual, diferita → se pastreaza
