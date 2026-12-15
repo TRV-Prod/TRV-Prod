@@ -7294,6 +7294,58 @@ function removePlanEntry(itemNo, idx){
   if(plan.totalQty<=0) S.planData.delete(itemNo);
 }
 
+/* Un reper din plan este "de subcontractare" daca toate intrarile lui sunt marcate */
+function planIsSubcoItem(plan){
+  return !!(plan&&Array.isArray(plan.entries)&&plan.entries.length&&plan.entries.every(e=>e._subco));
+}
+function planCountScopes(){
+  let liv=0,sub=0;
+  for(const [,pl] of S.planData||[]){ if(planIsSubcoItem(pl))sub++; else liv++; }
+  return {liv,sub,total:liv+sub};
+}
+/* Meniu: pe ce se aplica operatia — livrari, subcontractari sau tot */
+function askPlanScope(title,verb,counts){
+  return new Promise(resolve=>{
+    document.getElementById('plan-scope-ov')?.remove();
+    const ov=dv('');ov.id='plan-scope-ov';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10130;display:flex;align-items:center;justify-content:center;padding:16px';
+    const md=dv('');md.style.cssText='background:#fff;border-radius:12px;width:min(470px,96vw);overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.4)';
+    const h=dv('');h.style.cssText='padding:13px 17px;background:#b91c1c;color:#fff;font-size:14px;font-weight:900';
+    h.textContent=title;md.appendChild(h);
+    const bd=dv('');bd.style.cssText='padding:14px 16px';
+    const q=dv('');q.style.cssText='font-size:12.5px;color:#475569;margin-bottom:12px;line-height:1.6';
+    q.innerHTML=`Ce doriți să ${verb}?`;
+    bd.appendChild(q);
+    const fin=(v)=>{ov.remove();resolve(v);};
+    const mk=(lbl,desc,val,col,bg,cnt,dis)=>{
+      const b=el('button');
+      b.style.cssText=`display:block;width:100%;text-align:left;margin-bottom:8px;padding:10px 13px;`+
+        `border:1.5px solid ${col};border-radius:9px;background:${bg};cursor:${dis?'not-allowed':'pointer'};opacity:${dis?.45:1}`;
+      b.innerHTML=`<div style="font-size:12.5px;font-weight:900;color:${col}">${lbl}`+
+        (cnt!=null?` <span style="font-family:ui-monospace,monospace">(${cnt})</span>`:'')+`</div>`+
+        `<div style="font-size:10.5px;color:#64748b;font-weight:600;margin-top:2px">${desc}</div>`;
+      if(!dis)b.addEventListener('click',()=>fin(val));
+      bd.appendChild(b);
+    };
+    mk('Tot planul','Atât planificările de livrare, cât și cele pentru subcontractare','all','#b91c1c','#fef2f2',counts.total,!counts.total);
+    mk('Doar planificările de livrare','Reperele cu client real; cele de subcontractare rămân','liv','#1d4ed8','#eff6ff',counts.liv,!counts.liv);
+    mk('Doar planificările pentru subcontractare','Reperele cu „Subco …" la client; livrările rămân','sub','#7c3aed','#f5f3ff',counts.sub,!counts.sub);
+    md.appendChild(bd);
+    const ft=dv('');ft.style.cssText='padding:10px 16px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;background:#f8fafc';
+    const c=el('button');c.textContent='Renunță';
+    c.style.cssText='padding:8px 16px;border:1.5px solid #cbd5e1;border-radius:8px;background:#fff;color:#64748b;font-size:12.5px;font-weight:800;cursor:pointer';
+    c.addEventListener('click',()=>fin(null));ft.appendChild(c);md.appendChild(ft);
+    ov.appendChild(md);
+    ov.addEventListener('mousedown',e=>{if(e.target===ov)fin(null);});
+    document.body.appendChild(ov);
+  });
+}
+function planScopeMatch(scope,plan){
+  if(scope==='all')return true;
+  const isS=planIsSubcoItem(plan);
+  return scope==='sub'?isS:!isS;
+}
+
 /* Import plan from Excel: Item number + quantity column */
 // Ask which ISO week the imported plan belongs to
 function askPlanWeek(defWeek){
@@ -7347,7 +7399,10 @@ async function importPlan(file){
   if(!wk)return;
   S.planCurrentWeek=wk;
   const itemKey=keys[0], qtyKey=keys[1];
-  S.planData=new Map();
+  // Importul aduce DOAR planificarile de livrare; cele pentru subcontractare raman.
+  const keptSub=[];
+  for(const [itemNo,pl] of S.planData||[]) if(planIsSubcoItem(pl))keptSub.push([itemNo,pl]);
+  S.planData=new Map(keptSub);
   for(const row of rows){
     const itemNo=str(row[itemKey]);
     const qty=parseFloat(row[qtyKey])||0;
@@ -7355,7 +7410,8 @@ async function importPlan(file){
   }
   await savePlan();
   render();
-  showToast(`✓ Plan importat pentru săptămâna ${wk} · ${S.planData.size} produse`,'ok',3500);
+  showToast(`✓ Plan importat pentru săptămâna ${wk} · ${S.planData.size} produse`+
+    (keptSub.length?` (${keptSub.length} planificări subco păstrate)`:''),'ok',3800);
 }
 
 /* Export plan to Excel */
@@ -13863,8 +13919,19 @@ function renderPlanificare(){
   tb.appendChild(sp('plan-title','Plan de productie'));
 
   const impInp=el('input');impInp.type='file';impInp.accept='.xlsx,.xls';impInp.style.display='none';
+  const _isAdmin=()=>S.session?.role==='admin';
+  const _adminOnly=(btn,what)=>{
+    if(_isAdmin())return false;
+    btn.style.opacity='.45';btn.style.cursor='not-allowed';
+    btn.title=what+' — doar administratorul poate face această operație';
+    return true;
+  };
   const impBtn=el('button','tbtn');impBtn.innerHTML='📂 Import plan Excel';
-  impBtn.addEventListener('click',()=>impInp.click());
+  const impLocked=_adminOnly(impBtn,'Import plan Excel');
+  impBtn.addEventListener('click',()=>{
+    if(!_isAdmin()){showToast('Doar administratorul poate importa planul','err',3000);return;}
+    impInp.click();
+  });
   impInp.addEventListener('change',e=>{const f=e.target.files[0];if(f)importPlan(f);});
   tb.appendChild(impBtn);tb.appendChild(impInp);
 
@@ -13894,24 +13961,48 @@ function renderPlanificare(){
   const clrPrioBtn=el('button','tbtn');clrPrioBtn.innerHTML='🧹 Șterge prioritatile';
   clrPrioBtn.style.cssText='border-color:#b45309;color:#b45309;background:#fffbeb;font-weight:700';
   clrPrioBtn.title='Sterge prioritatile doar pentru produsele afisate acum (dupa filtrele active)';
-  clrPrioBtn.addEventListener('click',()=>{
+  _adminOnly(clrPrioBtn,'Șterge prioritățile');
+  clrPrioBtn.addEventListener('click',async()=>{
+    if(!_isAdmin()){showToast('Doar administratorul poate șterge prioritățile','err',3000);return;}
     const visible=getPlanRows().map(([itemNo])=>itemNo);
-    const withPrio=visible.filter(it=>String(S.planPrio[it]??'').trim()!=='');
     if(!visible.length){showToast('Nu exista produse afisate','err',2500);return;}
+    const withPrio=visible.filter(it=>String(S.planPrio[it]??'').trim()!=='');
     if(!withPrio.length){showToast('Produsele afisate nu au prioritati setate','err',2800);return;}
+    const cnt={
+      liv:withPrio.filter(it=>!planIsSubcoItem(S.planData.get(it))).length,
+      sub:withPrio.filter(it=>planIsSubcoItem(S.planData.get(it))).length,
+    };cnt.total=cnt.liv+cnt.sub;
+    const scope=await askPlanScope('🧹 Ștergerea priorităților','ștergeți prioritățile pentru',cnt);
+    if(!scope)return;
+    const del=withPrio.filter(it=>planScopeMatch(scope,S.planData.get(it)));
     const total=Object.keys(S.planPrio||{}).filter(k=>String(S.planPrio[k]??'').trim()!=='').length;
-    const rest=total-withPrio.length;
-    if(!confirm(`Stergeti prioritatea pentru ${withPrio.length} produse afisate?`+
-      (rest>0?`\n\nCelelalte ${rest} produse (ascunse de filtre) raman neatinse.`:'')))return;
-    withPrio.forEach(it=>{delete S.planPrio[it];});
+    const rest=total-del.length;
+    if(!confirm(`Stergeti prioritatea pentru ${del.length} produse afisate?`+
+      (rest>0?`\n\nCelelalte ${rest} produse (ascunse de filtre sau din alt grup) raman neatinse.`:'')))return;
+    del.forEach(it=>{delete S.planPrio[it];});
     savePlan();
     renderPlanPage(planWrap);updatePlanStatsBar();
-    showToast(`✓ Prioritati sterse pentru ${withPrio.length} produse`,'ok',2800);
+    showToast(`✓ Prioritati sterse pentru ${del.length} produse`,'ok',2800);
   });
   tb.appendChild(clrPrioBtn);
 
   const clearBtn=el('button','tbtn');clearBtn.innerHTML='✕ Goleste planul';clearBtn.style.color='#dc2626';
-  clearBtn.addEventListener('click',()=>{if(confirm('Golesti tot planul de productie?')){S.planData=new Map();savePlan();renderPlanPage(planWrap);updatePlanStatsBar();}});
+  _adminOnly(clearBtn,'Golește planul');
+  clearBtn.addEventListener('click',async()=>{
+    if(!_isAdmin()){showToast('Doar administratorul poate goli planul','err',3000);return;}
+    const cnt=planCountScopes();
+    if(!cnt.total){showToast('Planul este deja gol','err',2300);return;}
+    const scope=await askPlanScope('✕ Golirea planului','ștergeți din plan',cnt);
+    if(!scope)return;
+    const del=[];
+    for(const [itemNo,pl] of S.planData) if(planScopeMatch(scope,pl))del.push(itemNo);
+    const lbl2=scope==='all'?'tot planul':(scope==='sub'?'planificările pentru subcontractare':'planificările de livrare');
+    if(!confirm(`Se șterg ${del.length} repere (${lbl2}). Continuați?`))return;
+    del.forEach(k=>{S.planData.delete(k);delete S.planPrio[k];delete S.planObs[k];
+      delete S.planLoad[k];delete S.planLoadFix[k];});
+    savePlan();renderPlanPage(planWrap);updatePlanStatsBar();
+    showToast(`✓ ${del.length} repere șterse din plan`,'ok',2800);
+  });
   tb.appendChild(clearBtn);
 
   // ── Week label input ──
