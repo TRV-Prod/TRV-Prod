@@ -4549,10 +4549,14 @@ function dataAuditSuppliers(){
   for(const r of S.bowData){
     if(!_isSubcoOp(r))continue;
     const pno=str(r['Product no']||'');if(!pno)continue;
-    const raw=_bowCol(r,'Supplier');
+    const raw=_bowSupplierRaw(r);
     const clean=supClean(raw);
-    if(!m.has(pno))m.set(pno,{raw:new Set(),clean:new Set(),fps:new Map(),ops:new Set()});
+    if(!m.has(pno))m.set(pno,{raw:new Set(),clean:new Set(),fps:new Map(),ops:new Set(),allCols:{}});
     const e=m.get(pno);
+    _bowSupplierCols().forEach(c=>{
+      const v=str(r[c]||'').trim();if(!v)return;
+      (e.allCols[c]=e.allCols[c]||new Set()).add(v);
+    });
     if(raw)e.raw.add(raw);
     if(clean)e.clean.add(clean); else e.clean.add('(fără Supplier)');
     const fp=str(r['Final product']||'');
@@ -4573,7 +4577,7 @@ function dataAuditSuppliers(){
     if(e.clean.has('(fără Supplier)'))out.missing++;
     if(!same||multi||regBad.length){
       out.rows.push({productNo:pno,name:(S.stockIdx?.get(pno)?.name)||'',
-        excel,app,inReg,regBad,multi,same,raw:[...e.raw],
+        excel,app,inReg,regBad,multi,same,raw:[...e.raw],allCols:e.allCols||{},
         fps:[...e.fps.entries()].map(([fp,s2])=>({fp,sups:[...s2]})),
       });
     }
@@ -4605,6 +4609,42 @@ function openDataAudit(){
      (meta?.ts?` · fișier din ${new Date(meta.ts).toLocaleString('ro-RO')}`:''));
   st.style.cssText='font-size:11.5px;font-weight:700;color:'+(a.noFile?'#b91c1c':'#475569');
   bar.appendChild(st);
+  // selectorul coloanei de furnizor din BOW
+  const cols=_bowSupplierCols();
+  if(cols.length>1){
+    const cw=dv('');cw.style.cssText='display:flex;align-items:center;gap:6px;width:100%;margin-top:4px;'+
+      'background:#fffbeb;border:1.5px solid #fcd34d;border-radius:8px;padding:6px 10px';
+    const cl2=sp('','⚠ Fișierul BOW are '+cols.length+' coloane de furnizor. Coloana folosită:');
+    cl2.style.cssText='font-size:11.5px;font-weight:800;color:#92400e';
+    cw.appendChild(cl2);
+    const sel=el('select');
+    sel.style.cssText='height:27px;border:1.5px solid #b45309;border-radius:6px;padding:0 7px;font-size:12px;font-weight:800;color:#92400e;background:#fff';
+    const cur=bowSupplierCol();
+    cols.forEach(c=>{
+      const nSub=(S.bowData||[]).filter(r=>_isSubcoOp(r)&&_supScore(r[c])>=3).length;
+      const o=el('option');o.value=c;o.textContent=c+'  ('+nSub+' valori cod-nume)';
+      if(c===cur)o.selected=true;sel.appendChild(o);
+    });
+    sel.addEventListener('change',async()=>{
+      S.subcoCfg=S.subcoCfg||{};S.subcoCfg.supCol=sel.value;
+      S._bowSupColCache=null;S._bowSupColSrc=null;
+      try{await saveSubcoCfg();}catch(e){}
+      showToast('✓ Furnizorii se citesc din coloana „'+sel.value+'"','ok',3000);
+      ov.remove();openDataAudit();
+    });
+    cw.appendChild(sel);
+    const rs=el('button');rs.textContent='auto';
+    rs.style.cssText='height:27px;padding:0 9px;border:1.5px solid #b45309;border-radius:6px;background:#fff;color:#92400e;font-size:11px;font-weight:800;cursor:pointer';
+    rs.title='Revino la detectarea automată';
+    rs.addEventListener('click',async()=>{
+      if(S.subcoCfg)delete S.subcoCfg.supCol;
+      S._bowSupColCache=null;S._bowSupColSrc=null;
+      try{await saveSubcoCfg();}catch(e){}
+      ov.remove();openDataAudit();
+    });
+    cw.appendChild(rs);
+    bar.appendChild(cw);
+  }
   const exp=el('button');exp.textContent='⬇ Excel';
   exp.style.cssText='margin-left:auto;height:30px;padding:0 12px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:11.5px;font-weight:800;cursor:pointer';
   exp.addEventListener('click',()=>{
@@ -4651,6 +4691,10 @@ function openDataAudit(){
         (r.inReg.length?`<div><span style="color:#64748b">Registrul Subcontractări:</span> <b style="color:${bad?'#b91c1c':'#15803d'}">${r.inReg.join(', ')}</b>`+
           (bad?` <span style="color:#b91c1c;font-weight:800">← nu apare în BOW</span>`:'')+`</div>`:'')+
         `<div style="color:#64748b;font-size:10.5px">Pe produse finale: ${r.fps.map(x=>`${x.fp} → <b>${x.sups.join('/')}</b>`).join(' · ')}</div>`+
+        (Object.keys(r.allCols||{}).length>1
+          ? `<div style="color:#92400e;font-size:10.5px;margin-top:2px">Coloane de furnizor în fișier: `+
+            Object.entries(r.allCols).map(([c,v])=>`<b>${c}</b>=${[...v].join('/')}`).join(' · ')+'</div>'
+          : '')+
       `</div>`;
       c.innerHTML=html;
       const btns=dv('');btns.style.cssText='margin-top:7px;display:flex;gap:7px;flex-wrap:wrap';
@@ -9044,6 +9088,71 @@ function getLivrariRows(){
 const SUBCO_CFG_KEY='pps_subco_cfg';
 
 /* Citire tolerantă a unei coloane (ignora punct/spatiu/underscore si majuscule) */
+/* ── Coloana de furnizor din BOW ──────────────────────────────────────────
+   Unele exporturi TRV-Product Structure au DOUA coloane cu acelasi nume
+   ("Supplier" la nivel de articol si "Supplier" la nivel de operatie). La
+   parsare, a doua devine "Supplier_1", iar aplicatia lua implicit prima,
+   adica furnizorul implicit al articolului, nu cel al operatiei de
+   subcontractare. Aici detectam toate coloanele candidate si o alegem pe
+   cea corecta (sau pe cea fixata manual de administrator). */
+function _bowSupplierCols(){
+  const rows=Array.isArray(S.bowData)?S.bowData:[];
+  if(!rows.length)return [];
+  const names=new Set();
+  for(let i=0;i<Math.min(rows.length,50);i++)Object.keys(rows[i]||{}).forEach(k=>names.add(k));
+  return [...names].filter(k=>{
+    const n=String(k).toLowerCase();
+    return n.includes('supplier')||n.includes('vendor')||n.includes('furnizor');
+  }).sort();
+}
+/* Cat de "bine" arata o valoare de furnizor pe un rand de subcontractare */
+function _supScore(v){
+  const t=str(v).trim();
+  if(!t)return 0;
+  return /^[A-Za-z0-9._\/]{1,14}\s*-\s*\S/.test(t)?3:1;   // forma 1234TV-Nume
+}
+/* Coloana aleasa automat: cea cu cele mai multe valori de tip cod-nume
+   pe randurile de subcontractare. Rezultatul se memoreaza. */
+function _bowSupplierColAuto(){
+  if(S._bowSupColCache&&S._bowSupColSrc===S.bowData)return S._bowSupColCache;
+  const cols=_bowSupplierCols();
+  let best='',bestSc=-Infinity;
+  const rows=Array.isArray(S.bowData)?S.bowData:[];
+  const subRows=[],othRows=[];
+  for(const r of rows){
+    if(_isSubcoOp(r)){if(subRows.length<1500)subRows.push(r);}
+    else if(othRows.length<1500)othRows.push(r);
+  }
+  for(const c of cols){
+    let filled=0;const dist=new Set();
+    for(const r of subRows){const v=str(r[c]).trim();if(_supScore(v)>=3){filled++;dist.add(v);}}
+    let oth=0;for(const r of othRows)if(str(r[c]).trim())oth++;
+    // coloana operatiei: completata pe randurile de subcontractare, cu valori
+    // diferite de la un reper la altul, si de regula goala pe celelalte operatii
+    const sc=filled*2+dist.size*3-oth*(filled?1:2);
+    if(sc>bestSc){bestSc=sc;best=c;}
+  }
+  S._bowSupColSrc=S.bowData;S._bowSupColCache=best||'Supplier';
+  return S._bowSupColCache;
+}
+function bowSupplierCol(){
+  const fixed=String(S.subcoCfg?.supCol||'').trim();
+  if(fixed)return fixed;
+  return _bowSupplierColAuto();
+}
+/* Furnizorul brut al unui rand de BOW (inainte de curatarea codului) */
+function _bowSupplierRaw(r){
+  if(!r)return '';
+  const col=bowSupplierCol();
+  let v=str(r[col]||'');
+  if(v)return v;
+  // rezerva: cea mai plauzibila valoare de pe rand
+  let best='',sc=0;
+  for(const c of _bowSupplierCols()){const s2=_supScore(r[c]);if(s2>sc){sc=s2;best=str(r[c]);}}
+  return best;
+}
+function bowSupplier(r){return supClean(_bowSupplierRaw(r));}
+
 function _bowCol(r,name){
   const want=String(name).toLowerCase().replace(/[._\s]/g,'');
   for(const k of Object.keys(r||{})){
@@ -9156,7 +9265,7 @@ function subcoSupplierAudit(){
   for(const r of S.bowData){
     if(!_isSubcoOp(r))continue;
     const pno=str(r['Product no']||'');if(!pno)continue;
-    const raw=_bowCol(r,'Supplier');
+    const raw=_bowSupplierRaw(r);
     const sup=supClean(raw)||'(nespecificat)';
     if(!m.has(pno))m.set(pno,new Map());
     const e=m.get(pno);
@@ -9194,7 +9303,7 @@ function openBowInspect(code){
   } else {
     const subco=rows.filter(_isSubcoOp);
     const sums=dv('');sums.style.cssText='font-size:12px;color:#334155;margin-bottom:10px;line-height:1.6';
-    const sups=[...new Set(subco.map(r=>supClean(_bowCol(r,'Supplier'))||'(nespecificat)'))];
+    const sups=[...new Set(subco.map(r=>supClean(_bowSupplierRaw(r))||'(nespecificat)'))];
     sums.innerHTML=`${rows.length} rânduri în total · <b>${subco.length}</b> operații de subcontractare · `+
       `furnizori: ${sups.map(x=>`<b style="color:${sups.length>1?'#b45309':'#15803d'}">${x}</b>`).join(', ')||'—'}`+
       (sups.length>1?'<div style="color:#b45309;font-weight:700;margin-top:4px">⚠ Reperul are furnizori diferiți în BOW — aplicația afișează ce scrie în fișier, pe fiecare produs final.</div>':'');
@@ -9211,7 +9320,7 @@ function openBowInspect(code){
       const isS=_isSubcoOp(r);
       const tr=el('tr');
       tr.style.cssText=`border-bottom:1px solid #f1f5f9;background:${isS?'#eff6ff':(i%2?'#f8fafc':'#fff')}`;
-      const raw=_bowCol(r,'Supplier');
+      const raw=_bowSupplierRaw(r);
       [str(r['Final product']),str(r['Product seq']),str(r['Ope seq']),str(r['Operation no']),
        str(r['Ope name']||r['Ope descr']),raw,raw?supClean(raw):'',_bowCol(r,'Text_line1'),_bowCol(r,'Text_line2'),
        str(r['Run time']),str(r['Setup time'])].forEach((v,ci)=>{
@@ -9293,7 +9402,7 @@ function buildSubcoList(){
     const opSeq=str(r['Ope seq']||'');
     const k=`${fp}__${pno}__${opSeq}`;
     if(seen.has(k))continue;seen.add(k);
-    const supplier=supClean(_bowCol(r,'Supplier'))||'(nespecificat)';
+    const supplier=supClean(_bowSupplierRaw(r))||'(nespecificat)';
     out.push({
       fp, fpName:fpName.get(fp)||'',
       productNo:pno,
@@ -14241,7 +14350,7 @@ function _compSubcoSuppliers(code){
   for(const r of S.bowData){
     if(!_isSubcoOp(r))continue;
     if(str(r['Product no']||'').toUpperCase()!==c)continue;
-    const sup=supClean(_bowCol(r,'Supplier'));
+    const sup=supClean(_bowSupplierRaw(r));
     if(sup)out.add(sup);
   }
   return [...out].sort((a,b)=>a.localeCompare(b,'ro'));
@@ -14255,7 +14364,7 @@ function _planSubcoText(itemNo){
       for(const bo of rowsB){
         const on=str(bo['Ope name']||bo['Ope descr']||'').toLowerCase();
         if(on==='subcontracting'||on.includes('subco')){
-          const sup=supClean(bo['Supplier']);
+          const sup=bowSupplier(bo);
           const t1=str(bo['Text_line1']||'').trim();
           if(sup)subs.add(sup);else if(t1)subs.add(t1);
         }
@@ -14323,7 +14432,7 @@ function getPlanRows(){
             for(const bo of rowsB){
               const on=str(bo['Ope name']||bo['Ope descr']||'').toLowerCase();
               if(on==='subcontracting'||on.includes('subco')){
-                const sup=supClean(bo['Supplier']).toLowerCase();
+                const sup=bowSupplier(bo).toLowerCase();
                 const t1=str(bo['Text_line1']||'').toLowerCase();
                 if(sup.includes(q)||t1.includes(q)){found=true;break;}
               }
@@ -14645,7 +14754,7 @@ function _buildPlanTbody(wrap){
             for(const bo of rowsB){
               const on=str(bo['Ope name']||bo['Ope descr']||'').toLowerCase();
               if(on==='subcontracting'||on.includes('subco')){
-                const sup=supClean(bo['Supplier']);
+                const sup=bowSupplier(bo);
                 const t1=str(bo['Text_line1']||'').trim();
                 if(sup)subs.add(sup);else if(t1)subs.add(t1);
               }
@@ -14715,7 +14824,7 @@ function _buildPlanTbody(wrap){
             const opName=str(bo['Ope name']||bo['Ope descr']||'').toLowerCase();
             if(opName==='subcontracting'||opName.includes('subco')){
               subcoTxt=str(bo['Text_line1']||'').trim();
-              subcoSup=supClean(bo['Supplier']);
+              subcoSup=bowSupplier(bo);
               if(subcoTxt||subcoSup)break;
             }
           }
@@ -23506,7 +23615,7 @@ function _pushComponentRow(fpItemNo,matNo,fpCustomer,fd,unitsNeeded,obRows,
     runT:parseFloat(String(op['Run time']||'0').replace(',','.'))||0,
     setupT:parseFloat(String(op['Setup time']||'0').replace(',','.'))||0,
     isSubco:(str(op['Ope name']||op['Ope descr']||'')).toLowerCase()==='subcontracting',
-    t1:str(op['Text_line1']||'').trim(),sup:supClean(op['Supplier']),
+    t1:str(op['Text_line1']||'').trim(),sup:bowSupplier(op),
   })).sort((a,b)=>b.productSeq!==a.productSeq?(b.productSeq-a.productSeq):(a.seq-b.seq));
 
   const stock=S.stockIdx?.get(matNo)||{onHand:0,wipByWC:{},totalWIP:0};
