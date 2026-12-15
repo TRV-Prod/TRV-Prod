@@ -4322,6 +4322,152 @@ async function openBatchUpload(refreshCards){
   document.body.appendChild(ov);
 }
 
+/* ───────── Verificarea datelor din aplicaţie faţă de fişierele Excel ─────────
+   Recalculeaza furnizorii direct din randurile brute ale TRV-Product Structure
+   (BOW) si le compara cu ce afiseaza aplicatia, reper cu reper. */
+function dataAuditSuppliers(){
+  const out={rows:[],conflicts:0,missing:0,total:0,noFile:!Array.isArray(S.bowData)||!S.bowData.length};
+  if(out.noFile)return out;
+  const m=new Map();   // reper -> {raw:Set, clean:Set, fps:Map(fp->Set(sup)), ops:Set}
+  for(const r of S.bowData){
+    if(!_isSubcoOp(r))continue;
+    const pno=str(r['Product no']||'');if(!pno)continue;
+    const raw=_bowCol(r,'Supplier');
+    const clean=supClean(raw);
+    if(!m.has(pno))m.set(pno,{raw:new Set(),clean:new Set(),fps:new Map(),ops:new Set()});
+    const e=m.get(pno);
+    if(raw)e.raw.add(raw);
+    if(clean)e.clean.add(clean); else e.clean.add('(fără Supplier)');
+    const fp=str(r['Final product']||'');
+    if(!e.fps.has(fp))e.fps.set(fp,new Set());
+    e.fps.get(fp).add(clean||'(fără Supplier)');
+    e.ops.add(str(r['Ope seq']||''));
+  }
+  out.total=m.size;
+  m.forEach((e,pno)=>{
+    const excel=[...e.clean].sort((a,b)=>a.localeCompare(b,'ro'));
+    const app=_compSubcoSuppliers(pno);                       // ce foloseşte aplicaţia
+    const inReg=[...new Set((sctItems()||[]).filter(i=>String(i.comp||'').toUpperCase()===pno.toUpperCase())
+      .map(i=>String(i.supplier||'').trim()).filter(Boolean))].sort();
+    const same=app.join('|')===excel.filter(x=>x!=='(fără Supplier)').join('|');
+    const regBad=inReg.filter(x=>!excel.includes(x));
+    const multi=excel.length>1;
+    if(!same)out.conflicts++;
+    if(e.clean.has('(fără Supplier)'))out.missing++;
+    if(!same||multi||regBad.length){
+      out.rows.push({productNo:pno,name:(S.stockIdx?.get(pno)?.name)||'',
+        excel,app,inReg,regBad,multi,same,raw:[...e.raw],
+        fps:[...e.fps.entries()].map(([fp,s2])=>({fp,sups:[...s2]})),
+      });
+    }
+  });
+  out.rows.sort((a,b)=>(a.regBad.length?0:1)-(b.regBad.length?0:1)
+    ||(a.same?1:0)-(b.same?1:0)||a.productNo.localeCompare(b.productNo));
+  return out;
+}
+function openDataAudit(){
+  document.getElementById('data-audit-ov')?.remove();
+  const a=dataAuditSuppliers();
+  const ov=dv('');ov.id='data-audit-ov';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10060;display:flex;align-items:center;justify-content:center;padding:14px';
+  const md=dv('');md.style.cssText='background:#fff;border-radius:12px;width:min(1080px,98vw);height:min(90vh,940px);display:flex;flex-direction:column;overflow:hidden';
+  const h=dv('');h.style.cssText='background:#1e3a5f;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-shrink:0';
+  h.innerHTML='<div style="flex:1"><div style="font-size:14px;font-weight:900">🔎 Verificare date — subcontractori</div>'+
+    '<div style="font-size:10.5px;opacity:.85">Compară ce afișează aplicația cu coloana <b>Supplier</b> din TRV-Product Structure (BOW)</div></div>';
+  const cl=el('button');cl.textContent='✕';
+  cl.style.cssText='border:none;background:rgba(255,255,255,.2);color:#fff;width:30px;height:30px;border-radius:6px;cursor:pointer;font-size:15px';
+  cl.addEventListener('click',()=>ov.remove());h.appendChild(cl);md.appendChild(h);
+
+  const bar=dv('');bar.style.cssText='padding:9px 16px;border-bottom:1px solid var(--border);display:flex;gap:9px;align-items:center;flex-wrap:wrap;flex-shrink:0;background:#f8fafc';
+  const q=el('input');q.type='text';q.placeholder='caută reper...';
+  q.style.cssText='height:30px;padding:0 10px;border:1.5px solid var(--border);border-radius:7px;font-size:12.5px;width:230px';
+  bar.appendChild(q);
+  const meta=S.meta?.bow;
+  const st=sp('',a.noFile?'⚠ BOW neîncărcat'
+    :`${a.total} repere cu operații de subcontractare · ${a.rows.length} de verificat`+
+     (meta?.ts?` · fișier din ${new Date(meta.ts).toLocaleString('ro-RO')}`:''));
+  st.style.cssText='font-size:11.5px;font-weight:700;color:'+(a.noFile?'#b91c1c':'#475569');
+  bar.appendChild(st);
+  const exp=el('button');exp.textContent='⬇ Excel';
+  exp.style.cssText='margin-left:auto;height:30px;padding:0 12px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:11.5px;font-weight:800;cursor:pointer';
+  exp.addEventListener('click',()=>{
+    const rows=a.rows.map(r=>({Reper:r.productNo,Denumire:r.name,
+      'Supplier (Excel, brut)':r.raw.join(' | '),'Supplier (curățat)':r.excel.join(' | '),
+      'Aplicație':r.app.join(' | '),'În registrul Subcontractări':r.inReg.join(' | '),
+      'Produse finale':r.fps.map(f=>f.fp+'→'+f.sups.join('/')).join(' | '),
+      'Problemă':r.regBad.length?'Registru diferit de BOW':(r.multi?'Furnizori diferiți pe produse finale':'')}));
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Verificare');
+    XLSX.writeFile(wb,'verificare-subcontractori_'+_isoToday()+'.xlsx');
+  });
+  bar.appendChild(exp);md.appendChild(bar);
+
+  const body=dv('');body.style.cssText='flex:1;overflow:auto;padding:10px 14px 18px';
+  md.appendChild(body);
+  const draw=()=>{
+    const f=(q.value||'').trim().toUpperCase();
+    const list=a.rows.filter(r=>!f||r.productNo.toUpperCase().includes(f)||(r.name||'').toUpperCase().includes(f));
+    body.innerHTML='';
+    if(a.noFile){
+      body.innerHTML='<div style="padding:30px;text-align:center;color:#b91c1c;font-size:13px">Încarcă întâi fișierul TRV-Product Structure (BOW) din modulul Fisiere.</div>';
+      return;
+    }
+    if(!list.length){
+      body.innerHTML='<div style="padding:30px;text-align:center;color:#15803d;font-size:13px;font-weight:700">✓ Nicio neconcordanță: subcontractorii din aplicație corespund fișierului BOW.</div>';
+      return;
+    }
+    list.slice(0,600).forEach(r=>{
+      const bad=r.regBad.length>0;
+      const c=dv('');
+      c.style.cssText='border:1.5px solid '+(bad?'#fca5a5':(r.multi?'#fcd34d':'#e2e8f0'))+
+        ';border-radius:9px;padding:9px 12px;margin-bottom:8px;background:'+(bad?'#fef2f2':(r.multi?'#fffbeb':'#fff'));
+      let html=`<div style="display:flex;gap:9px;align-items:baseline;flex-wrap:wrap">`+
+        `<b style="font-family:ui-monospace,monospace;font-size:13px;color:#1e3a5f">${r.productNo}</b>`+
+        `<span style="font-size:11.5px;color:#64748b">${r.name||''}</span>`;
+      if(bad)html+='<span style="font-size:9.5px;font-weight:900;color:#b91c1c;background:#fee2e2;border-radius:5px;padding:1px 7px">REGISTRU ≠ BOW</span>';
+      else if(r.multi)html+='<span style="font-size:9.5px;font-weight:900;color:#92400e;background:#fef3c7;border-radius:5px;padding:1px 7px">FURNIZORI DIFERIȚI PE PRODUSE FINALE</span>';
+      html+='</div>';
+      html+=`<div style="font-size:11.5px;margin-top:5px;line-height:1.7">`+
+        `<div><span style="color:#64748b">Excel (Supplier):</span> <b style="color:#15803d">${r.excel.join(', ')}</b>`+
+        `<span style="color:#94a3b8;font-size:10px"> &nbsp;brut: ${r.raw.join(' | ')||'—'}</span></div>`+
+        `<div><span style="color:#64748b">Aplicație:</span> <b style="color:${r.same?'#15803d':'#b91c1c'}">${r.app.join(', ')||'—'}</b></div>`+
+        (r.inReg.length?`<div><span style="color:#64748b">Registrul Subcontractări:</span> <b style="color:${bad?'#b91c1c':'#15803d'}">${r.inReg.join(', ')}</b>`+
+          (bad?` <span style="color:#b91c1c;font-weight:800">← nu apare în BOW</span>`:'')+`</div>`:'')+
+        `<div style="color:#64748b;font-size:10.5px">Pe produse finale: ${r.fps.map(x=>`${x.fp} → <b>${x.sups.join('/')}</b>`).join(' · ')}</div>`+
+      `</div>`;
+      c.innerHTML=html;
+      const btns=dv('');btns.style.cssText='margin-top:7px;display:flex;gap:7px;flex-wrap:wrap';
+      const mk=(t,col,fn)=>{const b=el('button');b.textContent=t;
+        b.style.cssText=`padding:5px 10px;border:1.5px solid ${col};border-radius:6px;background:#fff;color:${col};font-size:11px;font-weight:800;cursor:pointer`;
+        b.addEventListener('click',fn);btns.appendChild(b);};
+      mk('🔍 Rânduri BOW','#1d4ed8',()=>openBowInspect(r.productNo));
+      if(bad)mk('✎ Corectează în registru','#b91c1c',()=>{
+        const want=r.excel.filter(x=>x!=='(fără Supplier)');
+        if(want.length!==1){showToast('Reperul are mai mulți furnizori în BOW — corectați manual','err',3200);return;}
+        let n=0;
+        (sctItems()||[]).forEach(it=>{
+          if(String(it.comp||'').toUpperCase()!==r.productNo.toUpperCase())return;
+          if(it.supplier===want[0])return;
+          it.supplier=want[0];it.updTs=Date.now();n++;
+        });
+        if(n){sctSave();showToast(`✓ ${n} poziții trecute pe ${want[0]}`,'ok',2800);ov.remove();openDataAudit();}
+        else showToast('Nimic de corectat','ok',2000);
+      });
+      c.appendChild(btns);
+      body.appendChild(c);
+    });
+    if(list.length>600){
+      const m2=dv('');m2.style.cssText='padding:10px;text-align:center;color:#64748b;font-size:11px';
+      m2.textContent=`… și încă ${list.length-600} repere. Folosiți căutarea sau exportul Excel.`;
+      body.appendChild(m2);
+    }
+  };
+  draw();
+  let tm=null;q.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(draw,200);});
+  ov.appendChild(md);document.body.appendChild(ov);
+  setTimeout(()=>q.focus(),60);
+}
+
 /* ───────── Verificarea sincronizarii cache local ↔ Supabase ─────────
    La pornire, fiecare fisier se ia din cache-ul local DOAR daca ETag-ul de pe
    server este identic cu cel memorat la ultima descarcare. Fereastra de mai
@@ -4577,6 +4723,12 @@ function renderFisiereTab(){
   logoBtn.style.cssText='border-color:#7c3aed;color:#6d28d9;background:#f5f3ff;margin-top:8px;margin-left:8px;font-weight:700';
   logoBtn.title='Logo-ul afișat în header-ul rapoartelor printate';
   logoBtn.addEventListener('click',()=>openLogoSettings());
+  const auditBtn=el('button','tbtn');
+  auditBtn.innerHTML='🔎 Verificare date';
+  auditBtn.style.cssText='border-color:#1d4ed8;color:#1d4ed8;background:#eff6ff;margin-top:8px;margin-left:8px;font-weight:800';
+  auditBtn.title='Compară subcontractorii din aplicație cu coloana Supplier din TRV-Product Structure';
+  auditBtn.addEventListener('click',()=>openDataAudit());
+  hh.appendChild(auditBtn);
   const syncBtn=el('button','tbtn');
   syncBtn.innerHTML='☁ Verifică sincronizarea';
   syncBtn.style.cssText='border-color:#b45309;color:#b45309;background:#fffbeb;margin-top:8px;margin-left:8px;font-weight:800';
@@ -9569,6 +9721,11 @@ function renderSubcoTrack(){
   colsB.title='Alege ce coloane se afișează și în ce ordine (ordinea se schimbă și trăgând de ⠿ din antet)';
   colsB.addEventListener('click',()=>openSctColPicker(()=>rebuild()));
   tb.appendChild(colsB);
+  const audB=el('button');audB.textContent='🔎 Verifică furnizorii';
+  audB.style.cssText='padding:6px 12px;border:1.5px solid #1d4ed8;border-radius:7px;background:#eff6ff;font-size:12px;font-weight:800;color:#1d4ed8;cursor:pointer';
+  audB.title='Compară subcontractorii din registru cu coloana Supplier din TRV-Product Structure';
+  audB.addEventListener('click',()=>openDataAudit());
+  tb.appendChild(audB);
   const prB=el('button');prB.textContent='🖨 Printează';
   prB.style.cssText='padding:6px 12px;border:1.5px solid var(--border);border-radius:7px;background:#fff;font-size:12px;font-weight:800;color:#334155;cursor:pointer';
   prB.addEventListener('click',()=>sctPrint(sctRows()));
@@ -13723,6 +13880,42 @@ function _planSmartCmp(a,b){
   return String(a).localeCompare(String(b),'ro',{numeric:true,sensitivity:'base'});
 }
 /* Textul subcontractorilor unui produs final (folosit la sortare si filtrare) */
+/* Reperele intrate in plan pentru subcontractare (fara linie de comanda) primesc
+   la Client "Subco + subcontractor". Repara si intrarile adaugate inainte de v78. */
+function planFixSubcoCustomers(){
+  if(!S.planData||!S.bowIdx)return 0;
+  let n=0;
+  for(const [itemNo,plan] of S.planData){
+    if(!plan||!Array.isArray(plan.entries))continue;
+    const manual=plan.entries.filter(e=>!e._obKey);
+    if(!manual.length||manual.length!==plan.entries.length)continue;   // are si livrari → e produs final
+    const sup=_planSubcoText(itemNo);                                  // din BOW, coloana Supplier
+    const own=_compSubcoSuppliers(itemNo).join(', ');                  // reperul insusi merge la subco
+    const txt=own||sup;
+    if(!txt)continue;
+    manual.forEach(e=>{
+      const want='Subco '+txt;
+      if(e.customer===want&&e._subco)return;
+      if(e.customer&&!/^subco\b/i.test(e.customer))return;             // client real → nu se atinge
+      e.customer=want;e._subco=true;e._subcoSup=txt;n++;
+    });
+  }
+  return n;
+}
+/* Subcontractorii reperului insusi, exact cum apar in TRV-Product Structure */
+function _compSubcoSuppliers(code){
+  const out=new Set();
+  if(!Array.isArray(S.bowData))return [];
+  const c=String(code||'').toUpperCase();
+  for(const r of S.bowData){
+    if(!_isSubcoOp(r))continue;
+    if(str(r['Product no']||'').toUpperCase()!==c)continue;
+    const sup=supClean(_bowCol(r,'Supplier'));
+    if(sup)out.add(sup);
+  }
+  return [...out].sort((a,b)=>a.localeCompare(b,'ro'));
+}
+
 function _planSubcoText(itemNo){
   const subs=new Set();
   if(S.bowIdx){
@@ -14319,6 +14512,8 @@ function renderPlanPage(wrap){
   }
   wrap.innerHTML='';
   if(!S._planObsLoaded){S._planObsLoaded=true;loadPlanCompObs();}
+  // Client "Subco + subcontractor" pentru reperele de subcontractare din plan
+  try{if(planFixSubcoCustomers())savePlan();}catch(e){console.warn('[PLAN] fix subco client:',e);}
   // Migration: add _subco column
   {const p0=S.planFilter;
    if(!p0.colOrder.includes('_dwg')){const i=p0.colOrder.indexOf('itemName');p0.colOrder.splice(i<0?2:i,0,'_dwg');}
