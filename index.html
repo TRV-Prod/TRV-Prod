@@ -4322,6 +4322,204 @@ async function openBatchUpload(refreshCards){
   document.body.appendChild(ov);
 }
 
+/* ═════════ Import incremental: diff + verificare de plauzibilitate ═════════
+   Fisierele mari sunt ~99% identice de la un import la altul. Inainte de a
+   inlocui datele, se compara randul vechi cu cel nou pe baza unei chei
+   naturale si se arata exact ce se adauga / sterge / modifica. */
+const DIFF_KEYS={
+  bom:      ['Final product','Comp no.','Material no','Ope seq','Product seq'],
+  bow:      ['Final product','Product no','Ope seq','Product seq','Operation no'],
+  po:       ['Item_no','MO_no','Order_no'],
+  ob:       ['CO_no','CO_line','CO_subline','Item_no','Request dt'],
+  wcs:      ['Workcenter','Work center','WC'],
+  stocklist:['Item_no','Item no','Warehouse','Location'],
+  livrari:  ['CO_no','CO_line','Item_no','Delivery_no'],
+  intransit:['Item_no','Order_no','PO_no','Line'],
+  quality:  ['Item_no','Date','Workcenter','Ope seq'],
+  molist:   ['MO_no','Item_no','Ope seq'],
+  scanari:  ['MO_no','Ope seq','Start','Stop','Employee'],
+};
+function _diffKeyOf(row,keys){
+  const parts=[];
+  let used=0;
+  for(const k of keys){
+    const v=row[k];
+    if(v!==undefined&&v!==null&&String(v).trim()!==''){parts.push(k+'=' +String(v).trim());used++;}
+  }
+  if(!used)return null;                       // nicio coloana-cheie → fara cheie naturala
+  return parts.join('§');
+}
+function _rowHash(row){
+  // hash scurt si stabil peste toate coloanele (FNV-1a pe perechi sortate)
+  let h=0x811c9dc5;
+  const ks=Object.keys(row).filter(k=>k[0]!=='_').sort();
+  for(const k of ks){
+    const s=k+'\u0001'+String(row[k]??'');
+    for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}
+    h^=0x5f;h=Math.imul(h,0x01000193);
+  }
+  return (h>>>0).toString(36);
+}
+/* Compara setul vechi cu cel nou. Rezultat: contorii + exemple de randuri. */
+function diffRowSets(key,oldRows,newRows){
+  const keys=DIFF_KEYS[key]||[];
+  const res={added:[],removed:[],changed:[],same:0,keyed:true,
+             nOld:(oldRows||[]).length,nNew:(newRows||[]).length,cols:{added:[],removed:[]}};
+  const oldA=Array.isArray(oldRows)?oldRows:[];
+  const newA=Array.isArray(newRows)?newRows:[];
+  // coloane aparute / disparute
+  const colsOld=new Set(oldA.length?Object.keys(oldA[0]).filter(c=>c[0]!=='_'):[]);
+  const colsNew=new Set(newA.length?Object.keys(newA[0]).filter(c=>c[0]!=='_'):[]);
+  colsNew.forEach(c=>{if(!colsOld.has(c))res.cols.added.push(c);});
+  colsOld.forEach(c=>{if(!colsNew.has(c))res.cols.removed.push(c);});
+  if(!oldA.length){res.added=newA.slice(0,400);res.nAdded=newA.length;res.nRemoved=0;res.nChanged=0;res.same=0;return res;}
+
+  const mkMap=(arr)=>{
+    const m=new Map();let noKey=0;
+    arr.forEach(r=>{
+      let k=_diffKeyOf(r,keys);
+      if(k===null){noKey++;k='#h:'+_rowHash(r);}
+      // chei duplicate: se numeroteaza, ca sa nu se piarda randuri
+      if(m.has(k)){let i=2;while(m.has(k+'#'+i))i++;k=k+'#'+i;}
+      m.set(k,r);
+    });
+    return {m,noKey};
+  };
+  const O=mkMap(oldA), N=mkMap(newA);
+  res.keyed=!(O.noKey>oldA.length*0.5);
+  let nA=0,nR=0,nC=0,same=0;
+  N.m.forEach((r,k)=>{
+    const o=O.m.get(k);
+    if(!o){nA++;if(res.added.length<400)res.added.push(r);return;}
+    if(_rowHash(o)!==_rowHash(r)){
+      nC++;
+      if(res.changed.length<400){
+        const flds=[];
+        const all=new Set([...Object.keys(o),...Object.keys(r)].filter(c=>c[0]!=='_'));
+        all.forEach(c=>{const a=String(o[c]??''),b=String(r[c]??'');if(a!==b)flds.push({c,a,b});});
+        res.changed.push({row:r,flds});
+      }
+    } else same++;
+  });
+  O.m.forEach((r,k)=>{if(!N.m.has(k)){nR++;if(res.removed.length<400)res.removed.push(r);}});
+  res.nAdded=nA;res.nRemoved=nR;res.nChanged=nC;res.same=same;
+  return res;
+}
+/* Verificare de plauzibilitate: fisier mult mai mic / gol / alte coloane */
+function diffPlausibility(d){
+  const w=[];
+  if(!d.nNew)w.push({lvl:'stop',t:'Fișierul nou nu conține niciun rând.'});
+  if(d.nOld>50&&d.nNew<d.nOld*0.7)
+    w.push({lvl:'stop',t:`Fișierul nou are ${Math.round(100-d.nNew/d.nOld*100)}% mai puține rânduri decât cel curent `+
+      `(${d.nNew.toLocaleString('ro-RO')} față de ${d.nOld.toLocaleString('ro-RO')}). Posibil export trunchiat.`});
+  else if(d.nOld>50&&d.nNew<d.nOld*0.9)
+    w.push({lvl:'warn',t:`Fișierul nou are cu ${(d.nOld-d.nNew).toLocaleString('ro-RO')} rânduri mai puțin decât cel curent.`});
+  if(d.nOld&&d.nRemoved>d.nOld*0.3)
+    w.push({lvl:'warn',t:`${d.nRemoved.toLocaleString('ro-RO')} rânduri dispar față de importul anterior.`});
+  if(d.cols.removed.length)
+    w.push({lvl:'stop',t:'Coloane care lipsesc din fișierul nou: '+d.cols.removed.join(', ')});
+  if(d.cols.added.length)
+    w.push({lvl:'info',t:'Coloane noi: '+d.cols.added.join(', ')});
+  if(!d.keyed)
+    w.push({lvl:'info',t:'Rândurile nu au o cheie naturală în acest fișier — modificările apar ca „adăugat + șters".'});
+  return w;
+}
+/* Fereastra de confirmare a importului. Rezolva true (continua) / false (renunta). */
+function confirmImportDiff(label,d){
+  return new Promise(resolve=>{
+    const warns=diffPlausibility(d);
+    const stop=warns.some(w=>w.lvl==='stop');
+    const noChange=!d.nAdded&&!d.nRemoved&&!d.nChanged&&d.nOld>0;
+    document.getElementById('imp-diff-ov')?.remove();
+    const ov=dv('');ov.id='imp-diff-ov';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10120;display:flex;align-items:center;justify-content:center;padding:14px';
+    const md=dv('');md.style.cssText='background:#fff;border-radius:12px;width:min(900px,98vw);max-height:92vh;display:flex;flex-direction:column;overflow:hidden';
+    const h=dv('');
+    h.style.cssText='padding:12px 16px;color:#fff;flex-shrink:0;background:'+(stop?'#b91c1c':(noChange?'#475569':'#15803d'));
+    h.innerHTML=`<div style="font-size:14px;font-weight:900">${stop?'⚠ Verificare import — atenție':'✓ Verificare import'} · ${label}</div>`+
+      `<div style="font-size:10.5px;opacity:.9">Se compară fișierul nou cu datele existente, înainte de înlocuire</div>`;
+    md.appendChild(h);
+    const body=dv('');body.style.cssText='flex:1;overflow:auto;padding:13px 16px';
+    const tile=(n,l,col,bg)=>`<div style="flex:1;min-width:104px;border:1.5px solid ${col}33;background:${bg};border-radius:9px;padding:8px 10px">`+
+      `<div style="font-size:20px;font-weight:900;color:${col};font-family:ui-monospace,monospace">${n.toLocaleString('ro-RO')}</div>`+
+      `<div style="font-size:9.5px;font-weight:800;color:#64748b;text-transform:uppercase">${l}</div></div>`;
+    let html='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+
+      tile(d.nAdded,'rânduri noi','#15803d','#f0fdf4')+
+      tile(d.nRemoved,'rânduri dispărute','#b91c1c','#fef2f2')+
+      tile(d.nChanged,'rânduri modificate','#b45309','#fffbeb')+
+      tile(d.same,'neschimbate','#475569','#f8fafc')+'</div>';
+    html+=`<div style="font-size:11.5px;color:#475569;margin-bottom:10px">`+
+      `Fișier curent: <b>${d.nOld.toLocaleString('ro-RO')}</b> rânduri · fișier nou: <b>${d.nNew.toLocaleString('ro-RO')}</b> rânduri</div>`;
+    warns.forEach(w=>{
+      const c=w.lvl==='stop'?['#b91c1c','#fef2f2','#fecaca']:w.lvl==='warn'?['#b45309','#fffbeb','#fde68a']:['#1d4ed8','#eff6ff','#bfdbfe'];
+      html+=`<div style="border:1.5px solid ${c[2]};background:${c[1]};color:${c[0]};border-radius:8px;padding:8px 11px;margin-bottom:7px;font-size:12px;font-weight:700">`+
+        (w.lvl==='stop'?'⛔ ':(w.lvl==='warn'?'⚠ ':'ℹ '))+w.t+'</div>';
+    });
+    if(noChange)html+='<div style="border:1.5px solid #cbd5e1;background:#f8fafc;border-radius:8px;padding:9px 12px;font-size:12px;color:#475569;font-weight:700">Fișierul este identic cu datele existente — nu se schimbă nimic.</div>';
+    body.innerHTML=html;
+    // detalii
+    const det=(title,arr,col,fmt)=>{
+      if(!arr.length)return;
+      const dd=el('details');
+      dd.style.cssText='margin-top:9px;border:1px solid var(--border);border-radius:8px;padding:7px 10px';
+      const su=el('summary');su.textContent=`${title} (${arr.length>=400?'primele 400':arr.length})`;
+      su.style.cssText=`cursor:pointer;font-size:12px;font-weight:800;color:${col}`;
+      dd.appendChild(su);
+      const pre=dv('');pre.style.cssText='margin-top:7px;max-height:230px;overflow:auto;font-size:10.5px;font-family:ui-monospace,monospace;line-height:1.6;color:#334155';
+      pre.innerHTML=arr.slice(0,400).map(fmt).join('');
+      dd.appendChild(pre);body.appendChild(dd);
+    };
+    const short=r=>Object.keys(r).filter(k=>k[0]!=='_').slice(0,5).map(k=>`${r[k]??''}`).filter(Boolean).join(' · ');
+    det('Rânduri noi',d.added,'#15803d',r=>`<div>+ ${short(r)}</div>`);
+    det('Rânduri dispărute',d.removed,'#b91c1c',r=>`<div>− ${short(r)}</div>`);
+    det('Rânduri modificate',d.changed,'#b45309',x=>
+      `<div style="margin-bottom:3px">~ ${short(x.row)}<br>`+
+      x.flds.slice(0,6).map(f=>`<span style="color:#94a3b8">&nbsp;&nbsp;${f.c}:</span> <s style="color:#b91c1c">${f.a||'—'}</s> → <b style="color:#15803d">${f.b||'—'}</b>`).join('<br>')+'</div>');
+    md.appendChild(body);
+    const ft=dv('');ft.style.cssText='padding:11px 16px;border-top:1px solid var(--border);display:flex;gap:9px;justify-content:flex-end;flex-shrink:0;background:#f8fafc';
+    const fin=(v)=>{ov.remove();resolve(v);};
+    const mk=(t,col,bg,fn)=>{const b=el('button');b.textContent=t;
+      b.style.cssText=`padding:9px 16px;border:1.5px solid ${col};border-radius:8px;background:${bg};color:${bg==='#fff'?col:'#fff'};font-size:12.5px;font-weight:800;cursor:pointer`;
+      b.addEventListener('click',fn);ft.appendChild(b);return b;};
+    mk('Renunță la import','#cbd5e1','#fff',()=>fin(false));
+    const go=mk(stop?'Importă oricum':'✓ Confirmă importul',stop?'#b91c1c':'#15803d',stop?'#fff':'#15803d',()=>fin(true));
+    md.appendChild(ft);ov.appendChild(md);document.body.appendChild(ov);
+    setTimeout(()=>{if(!stop)go.focus();},60);
+  });
+}
+/* Istoricul ultimului import, pe tip de fisier */
+function impDiffAll(){
+  if(!S._impDiff){
+    try{S._impDiff=JSON.parse(localStorage.getItem('pps_last_diff')||'{}')||{};}catch{S._impDiff={};}
+  }
+  return S._impDiff;
+}
+function impDiffSet(key,v){
+  const a=impDiffAll();a[key]=v;
+  try{localStorage.setItem('pps_last_diff',JSON.stringify(a));}catch{}
+}
+function impDiffBadge(key){
+  const d=impDiffAll()[key];
+  if(!d)return null;
+  const b=dv('');
+  b.style.cssText='margin-top:3px;font-size:10px;color:#64748b;display:flex;gap:7px;flex-wrap:wrap;align-items:center';
+  const mk=(n,c,t)=>{if(!n)return;const s2=sp('',t+n.toLocaleString('ro-RO'));
+    s2.style.cssText='font-weight:800;color:'+c;b.appendChild(s2);};
+  b.appendChild(sp('','Ultimul import:'));
+  mk(d.added,'#15803d','+');mk(d.removed,'#b91c1c','−');mk(d.changed,'#b45309','~');
+  if(!d.added&&!d.removed&&!d.changed)b.appendChild(sp('','fără modificări'));
+  const s3=sp('',`(${(d.same||0).toLocaleString('ro-RO')} neschimbate)`);
+  s3.style.cssText='color:#94a3b8';b.appendChild(s3);
+  b.title=`${d.nOld?.toLocaleString('ro-RO')} → ${d.nNew?.toLocaleString('ro-RO')} rânduri`+
+    (d.by?` · ${d.by}`:'')+(d.ts?` · ${new Date(d.ts).toLocaleString('ro-RO')}`:'');
+  return b;
+}
+
+/* Randurile curente pentru un tip de fisier (pentru comparatie) */
+function currentRowsFor(key){
+  try{return fcRowsFor(key)||[];}catch(e){return [];}
+}
+
 /* ───────── Verificarea datelor din aplicaţie faţă de fişierele Excel ─────────
    Recalculeaza furnizorii direct din randurile brute ale TRV-Product Structure
    (BOW) si le compara cu ce afiseaza aplicatia, reper cu reper. */
@@ -4795,6 +4993,7 @@ function renderFisiereTab(){
     if(loaded&&meta.ts){const d=new Date(meta.ts);tsEl.appendChild(document.createTextNode(`Ultima incarcare: ${d.toLocaleDateString('ro-RO')} ${d.toLocaleTimeString('ro-RO',{hour:'2-digit',minute:'2-digit'})}`))}
     else tsEl.appendChild(document.createTextNode('Niciodată incarcat'));
     ua.appendChild(tsEl);
+    {const bdg=impDiffBadge(fc.key);if(bdg)ua.appendChild(bdg);}
     const inp=el('input');inp.type='file';inp.accept='.xlsx,.xls';inp.style.display='none';
     const lbl=el('label',`upbtn${loaded?' ok':''}`);
     lbl.appendChild(inp);lbl.appendChild(document.createTextNode(loaded?'↻ Reincarcare fisier':'+ Incarca fisier'));
@@ -4805,6 +5004,24 @@ function renderFisiereTab(){
         // Parse XLSX → rows on upload (one-time cost)
         const buf=await readFileAsBuffer(file);
         const rows=parseBuffer(new Uint8Array(buf));
+        // ── Diff + verificare de plauzibilitate inainte de inlocuirea datelor ──
+        lbl.innerHTML='';lbl.appendChild(el('span','spin-sm'));lbl.appendChild(document.createTextNode(' Se compară...'));
+        await yieldFrame();
+        let _diff=null;
+        try{_diff=diffRowSets(fc.key,currentRowsFor(fc.key),rows);}catch(err){console.warn('[IMPORT] diff:',err);}
+        if(_diff&&_diff.nOld>0){
+          const ok=await confirmImportDiff(fc.title||fc.key,_diff);
+          if(!ok){
+            inp.value='';
+            lbl.innerHTML='';lbl.appendChild(document.createTextNode('↻ Reincarcare fisier'));
+            showToast('Import anulat — datele nu au fost modificate','err',2600);
+            return;
+          }
+          impDiffSet(fc.key,{ts:Date.now(),added:_diff.nAdded,removed:_diff.nRemoved,
+            changed:_diff.nChanged,same:_diff.same,nOld:_diff.nOld,nNew:_diff.nNew,
+            by:String(S.session?.username||'')});
+        }
+        lbl.innerHTML='';lbl.appendChild(el('span','spin-sm'));lbl.appendChild(document.createTextNode(' Se proceseaza...'));
         const ts=Date.now();
         const fileCrTs=file.lastModified||ts;  // file creation/modification date
         S.meta._fileCrTs=S.meta._fileCrTs||{};
@@ -6997,7 +7214,10 @@ function subcoSendToPlan(r){
 function addToPlan(itemNo, qty, fromObRow, meta){
   if(!qty||qty<=0) return{warn:false};
 
-  const obRows=getObRowsSorted(itemNo);
+  // Reperele trimise la subcontractare NU consuma liniile de comanda: chiar daca
+  // reperul este un produs final (EX) cu comenzi deschise, cantitatea planificata
+  // pentru subcontractare este separata, cu client "Subco ..." si valoare 0.
+  const obRows=(meta&&meta._subco)?[]:getObRowsSorted(itemNo);
 
   if(!S.planData.has(itemNo)) S.planData.set(itemNo,{totalQty:0,entries:[]});
   const plan=S.planData.get(itemNo);
@@ -13943,7 +14163,11 @@ function _planSortVal(colId,itemNo,plan){
     case 'itemName': return first.itemName||'';
     case 'customer': return [...new Set(plan.entries.map(e=>e.customer).filter(Boolean))].join(', ');
     case 'qty':      return plan.totalQty||0;
-    case 'valoare':  return getSalesPrice(itemNo,first)*(plan.totalQty||0);
+    case 'valoare':  {
+      if(plan.entries?.length&&plan.entries.every(e=>e._subco))return 0;
+      const qs=(plan.entries||[]).reduce((a,e)=>a+(e._subco?0:(e.qty||0)),0);
+      return getSalesPrice(itemNo,(plan.entries||[]).find(e=>!e._subco)||first)*qs;
+    }
     case 'realizare':return calcPlanPct(itemNo,plan.totalQty);
     case '_subco':   return _planSubcoText(itemNo);
     case 'obs':      return S.planObs[itemNo]||'';
@@ -14131,8 +14355,9 @@ function _buildPlanTbody(wrap){
     const customer=[...new Set(plan.entries.map(e=>e.customer).filter(Boolean))].join(', ');
     // reperele venite din Planificare Subco: fara valoare si evidentiate distinct
     const isSub=plan.entries.length>0&&plan.entries.every(e=>e._subco);
-    const price=isSub?0:getSalesPrice(itemNo,first);
-    const valoare=isSub?0:price*plan.totalQty;
+    const qtySell=plan.entries.reduce((a,e)=>a+(e._subco?0:(e.qty||0)),0);
+    const price=isSub?0:getSalesPrice(itemNo,plan.entries.find(e=>!e._subco)||first);
+    const valoare=isSub?0:price*qtySell;
     const tr=el('tr');
     if(isSub){
       tr.style.background='#f5f3ff';
@@ -14192,6 +14417,34 @@ function _buildPlanTbody(wrap){
       else if(colId==='customer'){
         td.textContent=customer||'—';
         if(isSub){td.style.color='#6d28d9';td.style.fontWeight='800';}
+        else {
+          /* Reper cu operatii de subcontractare, planificat pentru subco:
+             se poate marca manual (ex. linii adaugate inainte de aceasta versiune). */
+          const sups=_compSubcoSuppliers(itemNo);
+          if(sups.length){
+            const cb=el('button');cb.textContent='⇄';
+            cb.title='Marchează ca planificare pentru subcontractare ('+sups.join(', ')+')\n'+
+              'Clientul devine „Subco …", valoarea 0, iar cantitatea nu mai ocupă linii de comandă.';
+            cb.style.cssText='margin-left:6px;width:18px;height:17px;line-height:1;padding:0;border:1.5px solid #7c3aed;'+
+              'border-radius:4px;background:#f5f3ff;color:#6d28d9;font-size:10px;font-weight:900;cursor:pointer;vertical-align:middle';
+            cb.addEventListener('click',ev=>{
+              ev.stopPropagation();
+              const sup=sups.join(', ');
+              if(!confirm(`${itemNo}\n\nSe transformă în planificare pentru subcontractare la ${sup}?\n`+
+                `Cantitatea ${plan.totalQty} rămâne, dar clientul devine „Subco ${sup}", valoarea 0 `+
+                `și liniile de comandă se eliberează.`))return;
+              plan.entries=[{_obKey:null,confirmDt:null,requestDt:null,itemNo,
+                itemName:first.itemName||(S.stockIdx?.get(itemNo)?.name)||'',
+                customer:'Subco '+sup,salesPrice:0,qty:plan.totalQty,_subco:true,_subcoSup:sup}];
+              savePlan();
+              showToast('✓ '+itemNo+' marcat pentru subcontractare','ok',2600);
+              const tblEl=document.querySelector('.plan-table');
+              const oldTb=tblEl?.querySelector('tbody');
+              if(tblEl&&oldTb)tblEl.replaceChild(_buildPlanTbody(wrap),oldTb);
+            });
+            td.appendChild(cb);
+          }
+        }
       }
       else if(colId==='_load'){
         const di=el('input');di.type='date';
