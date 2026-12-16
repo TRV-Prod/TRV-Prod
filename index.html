@@ -26487,14 +26487,14 @@ function invUndoLast(code){
 }
 
 /* ── Fereastra de numărare după scanare ── */
-function invAskQty(code,onDone){
+function invAskQty(code,onDone,onCancel){
   const c=String(code||'').trim();
   if(!c)return;
   const sys=invSysStock(c);
   const rec=invStore().items[c];
   document.getElementById('inv-qty-ov')?.remove();
   const ov=dv('');ov.id='inv-qty-ov';
-  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10140;display:flex;align-items:center;justify-content:center;padding:12px';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10200;display:flex;align-items:center;justify-content:center;padding:12px';
   const md=dv('');md.style.cssText='background:#fff;border-radius:13px;width:min(540px,98vw);max-height:94vh;display:flex;flex-direction:column;overflow:hidden';
   const h=dv('');h.style.cssText='padding:12px 16px;background:#0f766e;color:#fff;flex-shrink:0';
   h.innerHTML=`<div style="font-family:ui-monospace,monospace;font-size:17px;font-weight:900">${c}</div>`+
@@ -26585,10 +26585,10 @@ function invAskQty(code,onDone){
   md.appendChild(bd);
 
   const ft=dv('');ft.style.cssText='padding:11px 15px;border-top:1px solid var(--border);display:flex;gap:9px;background:#f8fafc;flex-shrink:0';
-  const close=()=>{ov.remove();};
+  const close=(cancelled)=>{ov.remove();if(cancelled&&onCancel)onCancel();};
   const cb=el('button');cb.textContent='Renunță';
   cb.style.cssText='padding:11px 16px;border:1.5px solid #cbd5e1;border-radius:9px;background:#fff;color:#64748b;font-size:13px;font-weight:800;cursor:pointer';
-  cb.addEventListener('click',close);
+  cb.addEventListener('click',()=>close(true));
   const ok=el('button');ok.textContent='✓ Adaugă în inventar';
   ok.style.cssText='flex:1;padding:11px 16px;border:none;border-radius:9px;background:#0f766e;color:#fff;font-size:13.5px;font-weight:900;cursor:pointer';
   const doOk=()=>{
@@ -26596,106 +26596,216 @@ function invAskQty(code,onDone){
     if(!(Math.abs(q)>0)){qi.focus();qi.select();showToast('Introduceți cantitatea','err',2200);return;}
     const loc=lsel.value==='__alta'?lfree.value.trim():lsel.value;
     invAdd(c,q,kind,loc,note.value.trim());
-    close();
+    close(false);
     showToast(`✓ ${fmtN(q)} buc ${c} → ${kind==='wip'?'WIP':'On Hand'} inventariat`,'ok',2600);
     if(onDone)onDone();
   };
   ok.addEventListener('click',doOk);
-  qi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();doOk();}else if(e.key==='Escape')close();});
+  qi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();doOk();}else if(e.key==='Escape')close(true);});
   ft.appendChild(cb);ft.appendChild(ok);md.appendChild(ft);
   ov.appendChild(md);document.body.appendChild(ov);
   setTimeout(()=>qi.focus(),80);
 }
 
-/* ── Scanare cu camera, pentru inventariere ── */
-async function invScanCamera(onCode){
+/* ── Scanare cu camera, pentru inventariere ──────────────────────────────
+   Interfaţa rămâne deschisă după fiecare citire: se poate scana palet după
+   palet. Se închide doar din butonul ✕. Citirea foloseşte vot pe mai multe
+   cadre, ca să nu accepte o citire greşită. */
+function invScanCamera(onCode){
   document.getElementById('inv-cam-ov')?.remove();
   const ov=dv('');ov.id='inv-cam-ov';
   ov.style.cssText='position:fixed;inset:0;background:#000;z-index:10150;display:flex;flex-direction:column';
+  const stage=dv('');stage.style.cssText='flex:1;position:relative;overflow:hidden;background:#000';
   const v=el('video');v.setAttribute('playsinline','');v.muted=true;v.autoplay=true;
-  v.style.cssText='flex:1;width:100%;object-fit:cover;background:#000';
-  ov.appendChild(v);
-  const bar=dv('');bar.style.cssText='padding:12px;display:flex;gap:9px;background:#0f172a';
+  v.style.cssText='width:100%;height:100%;object-fit:cover;background:#000';
+  stage.appendChild(v);
+  // cadru de ghidare
+  const fr=dv('');
+  fr.style.cssText='position:absolute;left:8%;right:8%;top:30%;height:26%;border:3px solid rgba(94,234,212,.9);'+
+    'border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.35);pointer-events:none';
+  stage.appendChild(fr);
+  const last=dv('');
+  last.style.cssText='position:absolute;left:0;right:0;bottom:8px;text-align:center;color:#5eead4;'+
+    'font-family:ui-monospace,monospace;font-size:13px;font-weight:800;text-shadow:0 1px 3px #000;pointer-events:none';
+  stage.appendChild(last);
+  ov.appendChild(stage);
+
+  const bar=dv('');bar.style.cssText='padding:10px;display:flex;gap:8px;background:#0f172a;align-items:center;flex-wrap:wrap';
   const info=sp('','Aliniați codul de bare în cadru');
-  info.style.cssText='flex:1;color:#e2e8f0;font-size:12.5px;font-weight:700;display:flex;align-items:center';
+  info.style.cssText='flex:1;min-width:150px;color:#e2e8f0;font-size:12.5px;font-weight:700';
+  const rescanB=el('button');rescanB.textContent='🔄 Re-scanează';
+  rescanB.style.cssText='padding:11px 15px;border:none;border-radius:9px;background:#0f766e;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
+  const torchB=el('button');torchB.textContent='🔦';
+  torchB.style.cssText='display:none;padding:11px 14px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:14px;font-weight:800;cursor:pointer';
+  const manB=el('button');manB.textContent='⌨ Manual';
+  manB.style.cssText='padding:11px 14px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:12.5px;font-weight:800;cursor:pointer';
   const cl=el('button');cl.textContent='✕ Închide';
-  cl.style.cssText='padding:11px 18px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
-  bar.appendChild(info);bar.appendChild(cl);ov.appendChild(bar);
+  cl.style.cssText='padding:11px 16px;border:none;border-radius:9px;background:#b91c1c;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
+  bar.appendChild(info);bar.appendChild(torchB);bar.appendChild(manB);bar.appendChild(rescanB);bar.appendChild(cl);
+  ov.appendChild(bar);
   document.body.appendChild(ov);
-  let stream=null,alive=true;
-  let stop=()=>{alive=false;try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}ov.remove();};
-  cl.addEventListener('click',()=>stop());
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
-    v.srcObject=stream;await v.play();
-  }catch(e){stop();showToast('Camera nu a putut fi pornită: '+e.message,'err',3500);return;}
-  if(!('BarcodeDetector' in window)){
-    /* iOS Safari / Firefox: scanare prin QuaggaJS, ca în modulul Scanner */
+
+  let stream=null,alive=true,paused=false,track=null;
+  let votes={},voteT=null,firstSeen=0;
+  const MIN_VOTES=2, VOTE_MS=700, VOTE_MAX=1800;
+
+  const cleanupFns=[];
+  const stop=()=>{
+    if(!alive)return;
+    alive=false;clearTimeout(voteT);
+    cleanupFns.forEach(f=>{try{f();}catch{}});
+    try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}
+    ov.remove();
+  };
+  cl.addEventListener('click',stop);
+  ov.addEventListener('keydown',e=>{if(e.key==='Escape')stop();});
+
+  const resume=()=>{
+    paused=false;votes={};firstSeen=0;clearTimeout(voteT);
+    info.textContent='Aliniați codul de bare în cadru';
+    info.style.color='#e2e8f0';
+    fr.style.borderColor='rgba(94,234,212,.9)';
+  };
+  rescanB.addEventListener('click',resume);
+  manB.addEventListener('click',()=>{
+    const c=prompt('Cod reper:');
+    if(c&&c.trim()){paused=true;deliver(c.trim());}
+  });
+
+  /* Livrarea codului: interfaţa camerei RĂMÂNE deschisă */
+  const deliver=(code)=>{
+    paused=true;
+    const c=String(code).split('|')[0].trim();
+    last.textContent='✓ '+c;
+    info.textContent='Citit: '+c;info.style.color='#5eead4';
+    fr.style.borderColor='#22c55e';
+    try{navigator.vibrate&&navigator.vibrate(70);}catch{}
+    onCode(c,{resume,stop});
+  };
+  const addVote=(raw)=>{
+    if(!alive||paused)return;
+    const code=(typeof cleanBarcode==='function'?cleanBarcode(raw):String(raw)).trim();
+    if(!code||code.length<4)return;
+    votes[code]=(votes[code]||0)+1;
+    if(!firstSeen){
+      firstSeen=Date.now();
+      info.textContent='Se confirmă citirea…';
+      voteT=setTimeout(commit,VOTE_MS);
+    }
+    // confirmare rapidă când acelaşi cod apare de 3 ori
+    if(votes[code]>=3){clearTimeout(voteT);commit();}
+  };
+  const commit=()=>{
+    if(!alive||paused)return;
+    const ent=Object.entries(votes).sort((a,b)=>b[1]-a[1]);
+    if(!ent.length){resume();return;}
+    const [code,n]=ent[0];
+    const second=ent[1]?ent[1][1]:0;
+    if(n<MIN_VOTES||n===second){
+      // citire nesigură: mai încercăm puţin
+      if(Date.now()-firstSeen<VOTE_MAX){voteT=setTimeout(commit,VOTE_MS);return;}
+      info.textContent='Citire nesigură — ţineţi telefonul mai stabil';
+      info.style.color='#fcd34d';
+      votes={};firstSeen=0;return;
+    }
+    deliver(code);
+  };
+
+  (async()=>{
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({video:{
+        facingMode:{ideal:'environment'},
+        width:{ideal:1920},height:{ideal:1080},
+        advanced:[{focusMode:'continuous'}],
+      }});
+      v.srcObject=stream;await v.play();
+      track=stream.getVideoTracks()[0];
+      // lanternă, dacă dispozitivul o are
+      try{
+        const caps=track.getCapabilities?.();
+        if(caps&&caps.torch){
+          torchB.style.display='';
+          let on=false;
+          torchB.addEventListener('click',async()=>{
+            on=!on;
+            try{await track.applyConstraints({advanced:[{torch:on}]});
+              torchB.style.background=on?'#f59e0b':'#334155';}catch{}
+          });
+        }
+        if(caps&&caps.focusMode&&caps.focusMode.includes('continuous'))
+          await track.applyConstraints({advanced:[{focusMode:'continuous'}]});
+      }catch{}
+    }catch(e){
+      info.innerHTML='<b style="color:#fca5a5">Camera nu a putut fi pornită.</b> Folosiți ⌨ Manual.';
+      return;
+    }
+
+    if('BarcodeDetector' in window){
+      let formats=['code_128','code_39','ean_13','ean_8','qr_code','data_matrix','itf','codabar'];
+      try{const sup=await BarcodeDetector.getSupportedFormats();formats=formats.filter(f=>sup.includes(f));}catch{}
+      const det=new BarcodeDetector({formats});
+      // decupăm zona cadrului, ca să nu se citească coduri din jur
+      const cv=document.createElement('canvas');const cx=cv.getContext('2d',{willReadFrequently:true});
+      const tick=async()=>{
+        if(!alive)return;
+        if(!paused&&v.videoWidth){
+          try{
+            const W=v.videoWidth,H=v.videoHeight;
+            const sx=Math.round(W*0.04),sw=Math.round(W*0.92);
+            const sy=Math.round(H*0.22),sh=Math.round(H*0.46);
+            if(cv.width!==sw){cv.width=sw;cv.height=sh;}
+            cx.drawImage(v,sx,sy,sw,sh,0,0,sw,sh);
+            let codes=await det.detect(cv);
+            if(!codes||!codes.length)codes=await det.detect(v);   // rezervă: tot cadrul
+            for(const bc of (codes||[]))addVote(bc.rawValue);
+          }catch{}
+        }
+        setTimeout(tick,90);
+      };
+      tick();
+      return;
+    }
+
+    /* iOS Safari / Firefox: QuaggaJS */
     info.textContent='Se pregătește scanarea…';
     try{
       if(typeof Quagga==='undefined')
         await loadScript('https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js');
     }catch(e){
-      info.innerHTML='<b style="color:#fca5a5">Modulul de scanare nu s-a putut încărca.</b> Tastați codul sau folosiți un cititor de coduri de bare.';
+      info.innerHTML='<b style="color:#fca5a5">Modulul de scanare nu s-a putut încărca.</b> Folosiți ⌨ Manual.';
       return;
     }
-    // Quagga îşi gestionează singur fluxul video
     try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}
     stream=null;v.style.display='none';
     const qd=dv('');qd.id='inv-quagga';
-    qd.style.cssText='flex:1;position:relative;overflow:hidden;background:#000';
-    ov.insertBefore(qd,bar);
-    const stopQ=()=>{try{Quagga.offDetected(onDet);Quagga.stop();}catch{}};
+    qd.style.cssText='position:absolute;inset:0;overflow:hidden;background:#000';
+    stage.insertBefore(qd,fr);
     const onDet=(res)=>{
-      if(!alive)return;
+      if(!alive||paused)return;
       const errs=(res?.codeResult?.decodedCodes||[]).filter(d=>d.error!==undefined).map(d=>d.error);
       const avg=errs.length?errs.reduce((a2,e)=>a2+e,0)/errs.length:1;
-      if(avg>0.22)return;                       // citire nesigură
+      if(avg>0.18)return;
       const raw=String(res?.codeResult?.code||'').trim();
-      const code=(typeof cleanBarcode==='function'?cleanBarcode(raw):raw).split('|')[0].trim();
-      if(!code||code.length<3)return;
-      try{navigator.vibrate&&navigator.vibrate(60);}catch{}
-      stopQ();stop();onCode(code);
+      if(raw)addVote(raw);
     };
-    const prevStop=stop;
-    stop=()=>{stopQ();prevStop();};
+    cleanupFns.push(()=>{try{Quagga.offDetected(onDet);Quagga.stop();}catch{}});
     Quagga.init({
       inputStream:{name:'Live',type:'LiveStream',target:qd,
-        constraints:{facingMode:'environment',width:{min:640},height:{min:480}}},
-      locator:{patchSize:'large',halfSample:false},numOfWorkers:1,frequency:20,
-      decoder:{readers:['code_128_reader','code_39_reader','ean_reader','ean_8_reader'],multiple:false},
+        constraints:{facingMode:'environment',width:{min:1280,ideal:1920},height:{min:720,ideal:1080}},
+        area:{top:'22%',right:'4%',left:'4%',bottom:'32%'}},
+      locator:{patchSize:'medium',halfSample:true},
+      numOfWorkers:(navigator.hardwareConcurrency&&navigator.hardwareConcurrency>2)?2:1,
+      frequency:15,
+      decoder:{readers:['code_128_reader','code_39_reader','code_39_vin_reader','ean_reader','ean_8_reader','codabar_reader'],multiple:false},
       locate:true,
     },(err)=>{
       if(!alive)return;
-      if(err){
-        info.innerHTML='<b style="color:#fca5a5">Camera nu a putut fi pornită pentru scanare.</b> Tastați codul manual.';
-        return;
-      }
+      if(err){info.innerHTML='<b style="color:#fca5a5">Camera nu a putut fi pornită.</b> Folosiți ⌨ Manual.';return;}
       info.textContent='Aliniați codul de bare în cadru';
       Quagga.onDetected(onDet);
       Quagga.start();
     });
-    return;
-  }
-  let formats=['code_128','code_39','ean_13','ean_8','qr_code','data_matrix','itf'];
-  try{const sup=await BarcodeDetector.getSupportedFormats();formats=formats.filter(f=>sup.includes(f));}catch{}
-  const det=new BarcodeDetector({formats});
-  const tick=async()=>{
-    if(!alive)return;
-    try{
-      const codes=await det.detect(v);
-      if(codes&&codes.length){
-        const raw=String(codes[0].rawValue||'').trim();
-        const code=(typeof cleanBarcode==='function'?cleanBarcode(raw):raw).split('|')[0].trim();
-        if(code&&code.length>=3){
-          try{navigator.vibrate&&navigator.vibrate(60);}catch{}
-          stop();onCode(code);return;
-        }
-      }
-    }catch{}
-    setTimeout(tick,180);
-  };
-  tick();
+  })();
 }
 
 /* ── Panoul de inventariere ── */
@@ -26716,11 +26826,16 @@ function renderInventarPanel(container){
   scanI.autocomplete='off';scanI.autocapitalize='off';scanI.spellcheck=false;
   scanI.style.cssText='height:34px;border:2px solid #0f766e;border-radius:8px;padding:0 11px;font-size:14px;'+
     'font-weight:800;font-family:ui-monospace,monospace;min-width:230px;flex:1;max-width:330px';
-  const takeCode=(code)=>{
+  const takeCode=(code,cam)=>{
     const c=String(code||'').split('|')[0].trim();
     if(!c)return;
     scanI.value='';
-    invAskQty(c,()=>{rebuild();setTimeout(()=>scanI.focus(),60);});
+    invAskQty(c,()=>{
+      rebuild();
+      // camera rămâne deschisă: reluăm scanarea pentru următorul palet
+      if(cam&&cam.resume)cam.resume();
+      else setTimeout(()=>scanI.focus(),60);
+    },()=>{ if(cam&&cam.resume)cam.resume(); });
   };
   scanI.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();takeCode(scanI.value);}});
   tb.appendChild(scanI);
