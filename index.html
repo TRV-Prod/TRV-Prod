@@ -25271,6 +25271,8 @@ function commitVote(resultArea,histWrap){
     w.textContent='Cod incert: "'+code+'" ('+votes+'/'+MIN_VOTES+' citiri). Incearca din nou cu telefonul mai stabil.';
     resultArea.innerHTML='';resultArea.appendChild(w);return;
   }
+  // Dacă scanarea a fost pornită din Inventariere, codul merge acolo
+  if(typeof S._scanHook==='function'){S._scanHook(code,resultArea);return;}
   showScanResult(code,resultArea,histWrap);
 }
 
@@ -26622,235 +26624,117 @@ function invAskQty(code,onDone,onCancel){
 }
 
 /* ── Scanare cu camera, pentru inventariere ──────────────────────────────
-   Interfaţa rămâne deschisă după fiecare citire: se poate scana palet după
-   palet. Se închide doar din butonul ✕. Citirea foloseşte vot pe mai multe
-   cadre, ca să nu accepte o citire greşită. */
+   Foloseşte EXACT acelaşi modul ca tabul Scanner: aceeaşi pornire de cameră,
+   acelaşi buton de declanşare, acelaşi sistem de vot (startBarcodeDetection /
+   commitVote). Diferenţa: codul confirmat intră în inventariere, nu în fişa
+   produsului, iar fereastra rămâne deschisă între scanări. */
 function invScanCamera(onCode){
   document.getElementById('inv-cam-ov')?.remove();
   const ov=dv('');ov.id='inv-cam-ov';
   ov.style.cssText='position:fixed;inset:0;background:#000;z-index:10150;display:flex;flex-direction:column';
-  const stage=dv('');stage.style.cssText='flex:1;position:relative;overflow:hidden;background:#000';
-  const v=el('video');v.setAttribute('playsinline','');v.muted=true;v.autoplay=true;
-  v.style.cssText='width:100%;height:100%;object-fit:cover;background:#000';
-  stage.appendChild(v);
-  // cadru de ghidare
-  const fr=dv('');
-  fr.style.cssText='position:absolute;left:8%;right:8%;top:30%;height:26%;border:3px dashed rgba(148,163,184,.9);'+
-    'border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.35);pointer-events:none;transition:all .15s';
-  stage.appendChild(fr);
-  const tapHint=dv('');
-  tapHint.style.cssText='position:absolute;left:0;right:0;top:12px;text-align:center;color:#fff;font-size:14px;'+
-    'font-weight:800;text-shadow:0 1px 4px #000;pointer-events:none';
-  tapHint.textContent='👆 Atingeți codul de bare pentru a-l scana';
-  stage.appendChild(tapHint);
-  const last=dv('');
-  last.style.cssText='position:absolute;left:0;right:0;bottom:8px;text-align:center;color:#5eead4;'+
-    'font-family:ui-monospace,monospace;font-size:13px;font-weight:800;text-shadow:0 1px 3px #000;pointer-events:none';
-  stage.appendChild(last);
-  ov.appendChild(stage);
 
+  // Aceeaşi structură ca în Scanner (scanner-top / video / overlay / cadru)
+  const top=dv('scanner-top');top.style.cssText='flex:1;position:relative;overflow:hidden;background:#000';
+  const video=el('video','scanner-video');
+  video.id='inv-scanner-video';
+  video.setAttribute('playsinline','');video.setAttribute('muted','');video.muted=true;video.autoplay=true;
+  video.style.cssText='width:100%;height:100%;object-fit:cover;background:#000';
+  top.appendChild(video);
+  const overlay=dv('scanner-overlay');
+  const frame=dv('scanner-frame');
+  ['tl','tr','bl','br'].forEach(c=>frame.appendChild(dv(`scanner-corner ${c}`)));
+  frame.appendChild(dv('scanner-line'));
+  overlay.appendChild(frame);
+  const hint=sp('scanner-hint','Se pornește camera…');
+  overlay.appendChild(hint);
+  top.appendChild(overlay);
+  ov.appendChild(top);
+
+  // Bara de comenzi
   const bar=dv('');bar.style.cssText='padding:10px;display:flex;gap:8px;background:#0f172a;align-items:center;flex-wrap:wrap';
-  const info=sp('','Atingeți zona codului de bare');
-  info.style.cssText='flex:1;min-width:150px;color:#e2e8f0;font-size:12.5px;font-weight:700';
-  const rescanB=el('button');rescanB.textContent='🔄 Re-scanează';
-  rescanB.style.cssText='padding:11px 15px;border:none;border-radius:9px;background:#0f766e;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
-  const torchB=el('button');torchB.textContent='🔦';
-  torchB.style.cssText='display:none;padding:11px 14px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:14px;font-weight:800;cursor:pointer';
-  const manB=el('button');manB.textContent='⌨ Manual';
-  manB.style.cssText='padding:11px 14px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:12.5px;font-weight:800;cursor:pointer';
+  const info=sp('','');info.id='inv-scan-info';
+  info.style.cssText='flex:1;min-width:140px;color:#e2e8f0;font-size:12.5px;font-weight:700';
+  const scanTrigger=el('button','scanner-cam-btn');
+  scanTrigger.id='scan-trigger-btn';          // id-ul aşteptat de modulul Scanner
+  scanTrigger.textContent='📷 Scaneaza';
+  scanTrigger.style.cssText='background:#f59e0b;border-color:#f59e0b;font-size:15px;height:46px;padding:0 20px;border-radius:9px;border:none;color:#fff;font-weight:800;cursor:pointer';
+  const torchBtn=el('button');torchBtn.id='scan-torch-btn';torchBtn.textContent='🔦 OFF';
+  torchBtn.style.cssText='display:none;height:46px;padding:0 13px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
+  const manB=el('button');manB.textContent='⌨';manB.title='Introdu codul manual';
+  manB.style.cssText='height:46px;padding:0 14px;border:none;border-radius:9px;background:#334155;color:#fff;font-size:15px;font-weight:800;cursor:pointer';
   const cl=el('button');cl.textContent='✕ Închide';
-  cl.style.cssText='padding:11px 16px;border:none;border-radius:9px;background:#b91c1c;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
-  bar.appendChild(info);bar.appendChild(torchB);bar.appendChild(manB);bar.appendChild(rescanB);bar.appendChild(cl);
+  cl.style.cssText='height:46px;padding:0 15px;border:none;border-radius:9px;background:#b91c1c;color:#fff;font-size:13px;font-weight:800;cursor:pointer';
+  bar.appendChild(info);bar.appendChild(torchBtn);bar.appendChild(manB);bar.appendChild(scanTrigger);bar.appendChild(cl);
   ov.appendChild(bar);
+
+  // Zona de mesaje a modulului Scanner (coduri incerte / nedetectate)
+  const resultArea=dv('');resultArea.id='inv-scan-result';
+  resultArea.style.cssText='background:#0f172a;max-height:120px;overflow:auto';
+  ov.appendChild(resultArea);
   document.body.appendChild(ov);
 
-  let stream=null,alive=true,paused=true,track=null;   // porneşte în aşteptare
-  let votes={},voteT=null,firstSeen=0,burstT=null;
-  let band={top:0.30,height:0.26};                      // zona atinsă de utilizator
-  const MIN_VOTES=2, VOTE_MS=600, BURST_MS=2200;
-
-  const cleanupFns=[];
+  const setInfo=(t,col)=>{info.textContent=t;info.style.color=col||'#e2e8f0';};
+  const prevHook=S._scanHook;
   const stop=()=>{
-    if(!alive)return;
-    alive=false;clearTimeout(voteT);
-    cleanupFns.forEach(f=>{try{f();}catch{}});
-    try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}
+    S._scanHook=prevHook;
+    try{stopScanner();}catch{}
+    try{video.srcObject=null;}catch{}
     ov.remove();
   };
   cl.addEventListener('click',stop);
-  ov.addEventListener('keydown',e=>{if(e.key==='Escape')stop();});
 
-  /* Starea de aşteptare: nu se citeşte nimic până nu atinge utilizatorul codul */
-  const resume=()=>{
-    paused=true;votes={};firstSeen=0;
-    clearTimeout(voteT);clearTimeout(burstT);
-    info.textContent='Atingeți zona codului de bare';
-    info.style.color='#e2e8f0';
-    fr.style.borderColor='rgba(148,163,184,.9)';fr.style.borderStyle='dashed';
-    tapHint.style.display='';
-  };
-  /* Pornirea unei citiri, centrată pe locul atins */
-  const startBurst=(relY)=>{
-    if(!alive)return;
-    if(typeof relY==='number'){
-      const h=0.26;
-      band={top:Math.max(0.02,Math.min(0.72,relY-h/2)),height:h};
-      fr.style.top=(band.top*100)+'%';fr.style.height=(band.height*100)+'%';
-    }
-    paused=false;votes={};firstSeen=0;
-    clearTimeout(voteT);clearTimeout(burstT);
-    tapHint.style.display='none';
-    fr.style.borderStyle='solid';fr.style.borderColor='#5eead4';
-    info.textContent='Se citește…';info.style.color='#5eead4';
-    burstT=setTimeout(()=>{
-      if(!alive||paused)return;
-      const ent=Object.entries(votes).sort((a,b)=>b[1]-a[1]);
-      if(ent.length&&ent[0][1]>=MIN_VOTES){deliver(ent[0][0]);return;}
-      info.textContent='Nu s-a citit niciun cod — mai încercați';
-      info.style.color='#fcd34d';
-      resume();
-    },BURST_MS);
-  };
-  stage.style.cursor='pointer';
-  stage.addEventListener('click',(ev)=>{
-    if(paused===false)return;                 // deja citeşte
-    const r=stage.getBoundingClientRect();
-    startBurst((ev.clientY-r.top)/Math.max(1,r.height));
-  });
-  rescanB.addEventListener('click',()=>startBurst());
-  manB.addEventListener('click',()=>{
-    const c=prompt('Cod reper:');
-    if(c&&c.trim()){paused=true;deliver(c.trim(),true);}
-  });
-
-  /* Livrarea codului: interfaţa camerei RĂMÂNE deschisă.
-     Un cod care nu există în date nu deschide fereastra de inventariere. */
-  const deliver=(code,manual)=>{
-    paused=true;clearTimeout(voteT);clearTimeout(burstT);
-    const c=String(code).split('|')[0].trim();
+  // Codul confirmat de modulul Scanner ajunge aici
+  S._scanHook=(code,ra)=>{
+    const c=String(code||'').split('|')[0].trim();
+    if(ra)ra.innerHTML='';
     if(!invCodeKnown(c)){
-      last.textContent='✕ '+c;
-      info.innerHTML=`<b style="color:#fca5a5">Cod necunoscut: ${c}</b> — nu există în Stocklist/BOM`;
-      fr.style.borderColor='#ef4444';fr.style.borderStyle='solid';
+      setInfo('Cod necunoscut: '+c+' — nu există în Stocklist/BOM','#fca5a5');
       try{navigator.vibrate&&navigator.vibrate([40,60,40]);}catch{}
-      tapHint.style.display='';
-      setTimeout(()=>{if(alive&&paused)resume();},2200);
+      const w=dv('');w.style.cssText='padding:9px 14px;color:#fca5a5;font-size:12px;font-weight:700';
+      w.textContent='Codul "'+c+'" nu a fost găsit în date — nu se poate inventaria.';
+      if(ra)ra.appendChild(w);
       return;
     }
-    last.textContent='✓ '+c;
-    info.textContent='Citit: '+c;info.style.color='#5eead4';
-    fr.style.borderColor='#22c55e';
+    setInfo('Citit: '+c,'#5eead4');
     try{navigator.vibrate&&navigator.vibrate(70);}catch{}
-    onCode(c,{resume,stop});
+    onCode(c,{resume:()=>setInfo('Apasă 📷 Scaneaza pentru următorul reper'),stop});
   };
-  const addVote=(raw)=>{
-    if(!alive||paused)return;
-    const code=(typeof cleanBarcode==='function'?cleanBarcode(raw):String(raw)).trim();
-    if(!code||code.length<4)return;
-    votes[code]=(votes[code]||0)+1;
-    if(!firstSeen){firstSeen=Date.now();info.textContent='Se confirmă citirea…';}
-    const ent=Object.entries(votes).sort((a,b)=>b[1]-a[1]);
-    const second=ent[1]?ent[1][1]:0;
-    if(votes[code]>=3||(votes[code]>=MIN_VOTES&&votes[code]>second)){
-      clearTimeout(voteT);clearTimeout(burstT);deliver(code);
-    }
-  };
+  manB.addEventListener('click',()=>{
+    const c=prompt('Cod reper:');
+    if(c&&c.trim())S._scanHook(c.trim(),resultArea);
+  });
 
+  // Pornirea camerei — aceeaşi secvenţă ca în Scanner
   (async()=>{
     try{
-      stream=await navigator.mediaDevices.getUserMedia({video:{
-        facingMode:{ideal:'environment'},
-        width:{ideal:1920},height:{ideal:1080},
-        advanced:[{focusMode:'continuous'}],
-      }});
-      v.srcObject=stream;await v.play();
-      track=stream.getVideoTracks()[0];
-      // lanternă, dacă dispozitivul o are
+      _scannerStream=await navigator.mediaDevices.getUserMedia({
+        video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}
+      });
+      video.srcObject=_scannerStream;
+      await video.play();
+      _scannerActive=true;
+      hint.textContent='Apasă butonul galben pentru a scana';
+      setInfo('Apasă 📷 Scaneaza când codul e în cadru');
+      const track=_scannerStream.getVideoTracks()[0];
       try{
         const caps=track.getCapabilities?.();
         if(caps&&caps.torch){
-          torchB.style.display='';
+          torchBtn.style.display='';
           let on=false;
-          torchB.addEventListener('click',async()=>{
+          torchBtn.addEventListener('click',async()=>{
             on=!on;
             try{await track.applyConstraints({advanced:[{torch:on}]});
-              torchB.style.background=on?'#f59e0b':'#334155';}catch{}
+              torchBtn.textContent=on?'🔦 ON':'🔦 OFF';
+              torchBtn.style.background=on?'#f59e0b':'#334155';}catch{}
           });
         }
-        if(caps&&caps.focusMode&&caps.focusMode.includes('continuous'))
-          await track.applyConstraints({advanced:[{focusMode:'continuous'}]});
       }catch{}
+      // acelaşi modul de detecţie ca în tabul Scanner
+      startBarcodeDetection(video,resultArea,null,null);
     }catch(e){
-      info.innerHTML='<b style="color:#fca5a5">Camera nu a putut fi pornită.</b> Folosiți ⌨ Manual.';
-      return;
+      hint.textContent='Camera indisponibilă';
+      setInfo('Camera nu a putut fi pornită — folosiţi ⌨ sau un cititor de coduri','#fca5a5');
     }
-
-    if('BarcodeDetector' in window){
-      let formats=['code_128','code_39','ean_13','ean_8','qr_code','data_matrix','itf','codabar'];
-      try{const sup=await BarcodeDetector.getSupportedFormats();formats=formats.filter(f=>sup.includes(f));}catch{}
-      const det=new BarcodeDetector({formats});
-      // decupăm zona cadrului, ca să nu se citească coduri din jur
-      const cv=document.createElement('canvas');const cx=cv.getContext('2d',{willReadFrequently:true});
-      const tick=async()=>{
-        if(!alive)return;
-        if(!paused&&v.videoWidth){
-          try{
-            const W=v.videoWidth,H=v.videoHeight;
-            const sx=Math.round(W*0.04),sw=Math.round(W*0.92);
-            const sy=Math.round(H*Math.max(0,band.top-0.06));
-            const sh=Math.round(H*Math.min(1-(band.top-0.06),band.height+0.12));
-            if(cv.width!==sw){cv.width=sw;cv.height=sh;}
-            cx.drawImage(v,sx,sy,sw,sh,0,0,sw,sh);
-            let codes=await det.detect(cv);
-            if(!codes||!codes.length)codes=await det.detect(v);   // rezervă: tot cadrul
-            for(const bc of (codes||[]))addVote(bc.rawValue);
-          }catch{}
-        }
-        setTimeout(tick,90);
-      };
-      tick();
-      return;
-    }
-
-    /* iOS Safari / Firefox: QuaggaJS */
-    info.textContent='Se pregătește scanarea…';
-    try{
-      if(typeof Quagga==='undefined')
-        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js');
-    }catch(e){
-      info.innerHTML='<b style="color:#fca5a5">Modulul de scanare nu s-a putut încărca.</b> Folosiți ⌨ Manual.';
-      return;
-    }
-    try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}
-    stream=null;v.style.display='none';
-    const qd=dv('');qd.id='inv-quagga';
-    qd.style.cssText='position:absolute;inset:0;overflow:hidden;background:#000';
-    stage.insertBefore(qd,fr);
-    const onDet=(res)=>{
-      if(!alive||paused)return;
-      const errs=(res?.codeResult?.decodedCodes||[]).filter(d=>d.error!==undefined).map(d=>d.error);
-      const avg=errs.length?errs.reduce((a2,e)=>a2+e,0)/errs.length:1;
-      if(avg>0.18)return;
-      const raw=String(res?.codeResult?.code||'').trim();
-      if(raw)addVote(raw);
-    };
-    cleanupFns.push(()=>{try{Quagga.offDetected(onDet);Quagga.stop();}catch{}});
-    Quagga.init({
-      inputStream:{name:'Live',type:'LiveStream',target:qd,
-        constraints:{facingMode:'environment',width:{min:1280,ideal:1920},height:{min:720,ideal:1080}},
-        area:{top:'22%',right:'4%',left:'4%',bottom:'32%'}},
-      locator:{patchSize:'medium',halfSample:true},
-      numOfWorkers:(navigator.hardwareConcurrency&&navigator.hardwareConcurrency>2)?2:1,
-      frequency:15,
-      decoder:{readers:['code_128_reader','code_39_reader','code_39_vin_reader','ean_reader','ean_8_reader','codabar_reader'],multiple:false},
-      locate:true,
-    },(err)=>{
-      if(!alive)return;
-      if(err){info.innerHTML='<b style="color:#fca5a5">Camera nu a putut fi pornită.</b> Folosiți ⌨ Manual.';return;}
-      info.textContent='Atingeți zona codului de bare';
-      Quagga.onDetected(onDet);
-      Quagga.start();
-    });
   })();
 }
 
