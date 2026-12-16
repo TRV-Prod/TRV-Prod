@@ -26623,14 +26623,58 @@ async function invScanCamera(onCode){
   bar.appendChild(info);bar.appendChild(cl);ov.appendChild(bar);
   document.body.appendChild(ov);
   let stream=null,alive=true;
-  const stop=()=>{alive=false;try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}ov.remove();};
-  cl.addEventListener('click',stop);
+  let stop=()=>{alive=false;try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}ov.remove();};
+  cl.addEventListener('click',()=>stop());
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
     v.srcObject=stream;await v.play();
   }catch(e){stop();showToast('Camera nu a putut fi pornită: '+e.message,'err',3500);return;}
   if(!('BarcodeDetector' in window)){
-    info.textContent='Acest browser nu are scanare nativă — folosiți cititorul de coduri sau tastați codul.';
+    /* iOS Safari / Firefox: scanare prin QuaggaJS, ca în modulul Scanner */
+    info.textContent='Se pregătește scanarea…';
+    try{
+      if(typeof Quagga==='undefined')
+        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js');
+    }catch(e){
+      info.innerHTML='<b style="color:#fca5a5">Modulul de scanare nu s-a putut încărca.</b> Tastați codul sau folosiți un cititor de coduri de bare.';
+      return;
+    }
+    // Quagga îşi gestionează singur fluxul video
+    try{stream&&stream.getTracks().forEach(t=>t.stop());}catch{}
+    stream=null;v.style.display='none';
+    const qd=dv('');qd.id='inv-quagga';
+    qd.style.cssText='flex:1;position:relative;overflow:hidden;background:#000';
+    ov.insertBefore(qd,bar);
+    const stopQ=()=>{try{Quagga.offDetected(onDet);Quagga.stop();}catch{}};
+    const onDet=(res)=>{
+      if(!alive)return;
+      const errs=(res?.codeResult?.decodedCodes||[]).filter(d=>d.error!==undefined).map(d=>d.error);
+      const avg=errs.length?errs.reduce((a2,e)=>a2+e,0)/errs.length:1;
+      if(avg>0.22)return;                       // citire nesigură
+      const raw=String(res?.codeResult?.code||'').trim();
+      const code=(typeof cleanBarcode==='function'?cleanBarcode(raw):raw).split('|')[0].trim();
+      if(!code||code.length<3)return;
+      try{navigator.vibrate&&navigator.vibrate(60);}catch{}
+      stopQ();stop();onCode(code);
+    };
+    const prevStop=stop;
+    stop=()=>{stopQ();prevStop();};
+    Quagga.init({
+      inputStream:{name:'Live',type:'LiveStream',target:qd,
+        constraints:{facingMode:'environment',width:{min:640},height:{min:480}}},
+      locator:{patchSize:'large',halfSample:false},numOfWorkers:1,frequency:20,
+      decoder:{readers:['code_128_reader','code_39_reader','ean_reader','ean_8_reader'],multiple:false},
+      locate:true,
+    },(err)=>{
+      if(!alive)return;
+      if(err){
+        info.innerHTML='<b style="color:#fca5a5">Camera nu a putut fi pornită pentru scanare.</b> Tastați codul manual.';
+        return;
+      }
+      info.textContent='Aliniați codul de bare în cadru';
+      Quagga.onDetected(onDet);
+      Quagga.start();
+    });
     return;
   }
   let formats=['code_128','code_39','ean_13','ean_8','qr_code','data_matrix','itf'];
