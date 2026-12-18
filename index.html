@@ -7482,19 +7482,24 @@ async function importPlan(file){
 function exportPlan(){
   const rows=[];
   for(const [itemNo, plan] of S.planData){
-    const first=plan.entries[0]||{};
-    const customers=[...new Set(plan.entries.map(e=>e.customer).filter(Boolean))].join(', ');
-    const price=getSalesPrice(itemNo,first);
-    rows.push({
-      'Item no': itemNo,
-      'Item name': first.itemName||'',
-      'Customer': customers,
-      'Cantitate planificata': plan.totalQty,
-      'Sales price EUR': price,
-      'Data incarcarii': planLoadDate(itemNo)||'',
-      'Valoare EUR': +(price*plan.totalQty).toFixed(2),
-      'Observatii': S.planObs[itemNo]||'',
-    });
+    // câte un rând pentru fiecare client al reperului
+    for(const g of planSplitGroups(itemNo,plan)){
+      const first=g.entries[0]||{};
+      const K=g._key;
+      const isSub=g.entries.length>0&&g.entries.every(e=>e._subco);
+      const price=isSub?0:getSalesPrice(itemNo,first);
+      rows.push({
+        'Prioritate': S.planPrio[K]||'',
+        'Item no': itemNo,
+        'Item name': first.itemName||'',
+        'Customer': g._cust||'',
+        'Cantitate planificata': g.totalQty,
+        'Sales price EUR': price,
+        'Data incarcarii': planLoadDate(K)||'',
+        'Valoare EUR': +(price*g.totalQty).toFixed(2),
+        'Observatii': S.planObs[K]||'',
+      });
+    }
   }
   if(!rows.length){alert('Planul este gol.');return;}
   const wb=XLSX.utils.book_new();
@@ -7557,7 +7562,7 @@ async function savePlanSnapshot(weekLabel){
         qty:e.qty,
         obKey:e._obKey||null,
         salesPrice:e.salesPrice||0,
-        obs:S.planObs[itemNo]||'',
+        obs:S.planObs[itemNo+PLAN_SEP+String(e.customer||'').trim()]||S.planObs[itemNo]||'',
       });
     }
   }
@@ -13696,7 +13701,17 @@ function buildInventarData(){
   const out=[];
   if(!S.planData?.size||!S.bomIdx)return out;
   const bomFilt=S.planBomFilter||'FULL';
-  const rows=(typeof getPlanRows==='function')?getPlanRows():[...S.planData.entries()];
+  // Rândurile planului sunt desfăcute pe client; pentru necesarul de componente
+  // contează cantitatea totală a reperului, deci le cumulăm la loc.
+  const _split=(typeof getPlanRows==='function')?getPlanRows():[...S.planData.entries()];
+  const _agg=new Map();
+  for(const [itemNo,g] of _split){
+    if(!_agg.has(itemNo))_agg.set(itemNo,{totalQty:0,entries:[]});
+    const a=_agg.get(itemNo);
+    a.totalQty=Math.round((a.totalQty+(g.totalQty||0))*1000)/1000;
+    a.entries=a.entries.concat(g.entries||[]);
+  }
+  const rows=[..._agg.entries()];
 
   for(const [itemNo,plan] of rows){
     const planQty=plan.totalQty||0;
@@ -14119,17 +14134,17 @@ function renderPlanificare(){
   _adminOnly(clrPrioBtn,'Șterge prioritățile');
   clrPrioBtn.addEventListener('click',async()=>{
     if(!_isAdmin()){showToast('Doar administratorul poate șterge prioritățile','err',3000);return;}
-    const visible=getPlanRows().map(([itemNo])=>itemNo);
+    const visible=getPlanRows().map(([itemNo,g])=>g._key||itemNo);
     if(!visible.length){showToast('Nu exista produse afisate','err',2500);return;}
     const withPrio=visible.filter(it=>String(S.planPrio[it]??'').trim()!=='');
     if(!withPrio.length){showToast('Produsele afisate nu au prioritati setate','err',2800);return;}
     const cnt={
-      liv:withPrio.filter(it=>!planIsSubcoItem(S.planData.get(it))).length,
-      sub:withPrio.filter(it=>planIsSubcoItem(S.planData.get(it))).length,
+      liv:withPrio.filter(it=>!planIsSubcoItem(S.planData.get(planBaseItem(it)))).length,
+      sub:withPrio.filter(it=>planIsSubcoItem(S.planData.get(planBaseItem(it)))).length,
     };cnt.total=cnt.liv+cnt.sub;
     const scope=await askPlanScope('🧹 Ștergerea priorităților','ștergeți prioritățile pentru',cnt);
     if(!scope)return;
-    const del=withPrio.filter(it=>planScopeMatch(scope,S.planData.get(it)));
+    const del=withPrio.filter(it=>planScopeMatch(scope,S.planData.get(planBaseItem(it))));
     const total=Object.keys(S.planPrio||{}).filter(k=>String(S.planPrio[k]??'').trim()!=='').length;
     const rest=total-del.length;
     if(!confirm(`Stergeti prioritatea pentru ${del.length} produse afisate?`+
@@ -14153,8 +14168,14 @@ function renderPlanificare(){
     for(const [itemNo,pl] of S.planData) if(planScopeMatch(scope,pl))del.push(itemNo);
     const lbl2=scope==='all'?'tot planul':(scope==='sub'?'planificările pentru subcontractare':'planificările de livrare');
     if(!confirm(`Se șterg ${del.length} repere (${lbl2}). Continuați?`))return;
-    del.forEach(k=>{S.planData.delete(k);delete S.planPrio[k];delete S.planObs[k];
-      delete S.planLoad[k];delete S.planLoadFix[k];});
+    del.forEach(k=>{
+      S.planData.delete(k);
+      const pre=k+PLAN_SEP;
+      [S.planPrio,S.planObs,S.planLoad,S.planLoadFix].forEach(o=>{
+        if(!o)return;delete o[k];
+        Object.keys(o).forEach(x=>{if(x.startsWith(pre))delete o[x];});
+      });
+    });
     savePlan();renderPlanPage(planWrap);updatePlanStatsBar();
     showToast(`✓ ${del.length} repere șterse din plan`,'ok',2800);
   });
@@ -14399,11 +14420,69 @@ function _planSubcoText(itemNo){
   }
   return [...subs].sort().join(', ');
 }
+/* ═══ Planificare pe client ═══════════════════════════════════════════════
+   Acelaşi produs finit comandat de doi clienţi apare pe două rânduri, cu
+   cantităţi şi priorităţi proprii. Cantităţile se adună doar în interiorul
+   aceluiaşi client. Cheia rândului: "reper␟client" (pentru un singur client
+   rămâne chiar reperul, ca să nu se piardă prioritățile deja introduse). */
+const PLAN_SEP='\u241F';
+function planBaseItem(key){const i=String(key||'').indexOf(PLAN_SEP);return i<0?String(key||''):String(key).slice(0,i);}
+function planKeyCust(key){const i=String(key||'').indexOf(PLAN_SEP);return i<0?null:String(key).slice(i+1);}
+function planCustOfEntry(e){return String(e&&e.customer||'').trim();}
+/* Grupele de client ale unui reper din plan */
+function planSplitGroups(itemNo,plan){
+  const ents=(plan&&Array.isArray(plan.entries))?plan.entries:[];
+  if(!ents.length)return [{_key:itemNo,_cust:'',entries:[],totalQty:0}];
+  const m=new Map();
+  ents.forEach(e=>{
+    const c=planCustOfEntry(e);
+    if(!m.has(c))m.set(c,[]);
+    m.get(c).push(e);
+  });
+  const keys=[...m.keys()].sort((a,b)=>a.localeCompare(b,'ro'));
+  const single=keys.length<=1;
+  return keys.map(c=>{
+    const arr=m.get(c);
+    return {
+      _key:single?itemNo:(itemNo+PLAN_SEP+c),
+      _cust:c,_item:itemNo,_single:single,
+      entries:arr,
+      totalQty:Math.round(arr.reduce((a,e)=>a+(+e.qty||0),0)*1000)/1000,
+    };
+  });
+}
+/* Toate rândurile planului, desfăcute pe client */
+function planAllGroups(){
+  const out=[];
+  for(const [itemNo,plan] of (S.planData||[]))
+    planSplitGroups(itemNo,plan).forEach(g=>out.push([itemNo,g]));
+  return out;
+}
+/* Prioritatea unui reper pentru modulele care lucrează la nivel de reper
+   (Programare WC, liste de execuţie): cea mai „tare" dintre clienţii lui. */
+function planPrioOf(itemNo){
+  const direct=String(S.planPrio?.[itemNo]??'').trim();
+  if(direct)return direct;
+  let best='';
+  const pre=itemNo+PLAN_SEP;
+  for(const k of Object.keys(S.planPrio||{})){
+    if(!k.startsWith(pre))continue;
+    const v=String(S.planPrio[k]??'').trim();
+    if(!v)continue;
+    if(!best){best=v;continue;}
+    const nv=parseFloat(v),nb=parseFloat(best);
+    if(!isNaN(nv)&&!isNaN(nb)){if(nv<nb)best=v;}
+    else if(v.localeCompare(best,'ro',{numeric:true})<0)best=v;
+  }
+  return best;
+}
+
 /* Valoarea dupa care se sorteaza fiecare coloana */
 function _planSortVal(colId,itemNo,plan){
   const first=plan.entries[0]||{};
+  const K=plan._key||itemNo;
   switch(colId){
-    case 'prio':     return S.planPrio[itemNo]||'';
+    case 'prio':     return S.planPrio[K]||'';
     case 'itemNo':   return itemNo;
     case '_dwg':     return (typeof getDrawingNoFor==='function'?(getDrawingNoFor(itemNo)||''):'');
     case 'itemName': return first.itemName||'';
@@ -14414,10 +14493,10 @@ function _planSortVal(colId,itemNo,plan){
       const qs=(plan.entries||[]).reduce((a,e)=>a+(e._subco?0:(e.qty||0)),0);
       return getSalesPrice(itemNo,(plan.entries||[]).find(e=>!e._subco)||first)*qs;
     }
-    case 'realizare':return calcPlanPct(itemNo,plan.totalQty);
+    case 'realizare':return calcPlanPct(itemNo,(S.planData.get(itemNo)?.totalQty)||plan.totalQty);
     case '_subco':   return _planSubcoText(itemNo);
-    case 'obs':      return S.planObs[itemNo]||'';
-    case '_load':    return planLoadDate(itemNo)||'';
+    case 'obs':      return S.planObs[K]||'';
+    case '_load':    return planLoadDate(K)||'';
     default:         return '';
   }
 }
@@ -14436,18 +14515,19 @@ function getPlanRows(){
       return c!==0?c*_sd:a[0].localeCompare(b[0]);
     });
   };
-  return _applySort([...S.planData.entries()])
+  return _applySort(planAllGroups())
     .filter(([itemNo,plan])=>{
       const first=plan.entries[0]||{};
+      const K=plan._key||itemNo;
       const customer=[...new Set(plan.entries.map(e=>e.customer).filter(Boolean))].join(', ');
       const price=getSalesPrice(itemNo,first);
       const valoare=price*plan.totalQty;
       // Text filters — partial match (case insensitive)
-      if(pf.prio&&!(S.planPrio[itemNo]||'').toLowerCase().includes(pf.prio.toLowerCase()))return false;
+      if(pf.prio&&!(S.planPrio[K]||'').toLowerCase().includes(pf.prio.toLowerCase()))return false;
       if(pf.itemNo&&!itemNo.toLowerCase().includes(pf.itemNo.toLowerCase()))return false;
       if(pf.itemName&&!(first.itemName||'').toLowerCase().includes(pf.itemName.toLowerCase()))return false;
       if(pf.customer&&!customer.toLowerCase().includes(pf.customer.toLowerCase()))return false;
-      if(pf.obs&&!(S.planObs[itemNo]||'').toLowerCase().includes(pf.obs.toLowerCase()))return false;
+      if(pf.obs&&!(S.planObs[K]||'').toLowerCase().includes(pf.obs.toLowerCase()))return false;
       // Subcontractor filter — search all BOW subco entries for this FP
       if(pf._subco&&pf._subco.trim()){
         const q=pf._subco.toLowerCase().trim();
@@ -14497,20 +14577,30 @@ function _updatePlanSummary(wrap){
   const rows=getPlanRows();
   const totalQty=rows.reduce((s,[,p])=>s+p.totalQty,0);
   const totalVal=rows.reduce((s,[itemNo,p])=>{
-    return s+getSalesPrice(itemNo,p.entries[0])*p.totalQty;
+    const isSub=p.entries?.length&&p.entries.every(e=>e._subco);
+    if(isSub)return s;
+    const qs=(p.entries||[]).reduce((a,e)=>a+(e._subco?0:(e.qty||0)),0);
+    return s+getSalesPrice(itemNo,(p.entries||[]).find(e=>!e._subco)||p.entries[0])*qs;
   },0);
+  const nItems=new Set(rows.map(([itemNo])=>itemNo)).size;
   const sumEl=wrap.querySelector('.plan-summary');
-  if(sumEl) sumEl.textContent=`${rows.length} produse · ${totalQty.toLocaleString('ro-RO')} buc · ${totalVal.toLocaleString('ro-RO',{minimumFractionDigits:2,maximumFractionDigits:2})} EUR`;
+  if(sumEl) sumEl.textContent=
+    (rows.length!==nItems?`${rows.length} linii · ${nItems} ${nItems===1?"produs":"produse"}`:`${nItems} produse`)+
+    ` · ${totalQty.toLocaleString('ro-RO')} buc · ${totalVal.toLocaleString('ro-RO',{minimumFractionDigits:2,maximumFractionDigits:2})} EUR`;
 }
 
 /* Data planificata a incarcarii: cea setata manual, altfel cea mai apropiata
    data confirmata / ceruta din liniile de comanda ale reperului. */
-function planLoadDate(itemNo){
-  if(S.planLoad&&S.planLoad[itemNo])return S.planLoad[itemNo];
+function planLoadDate(key){
+  if(S.planLoad&&S.planLoad[key])return S.planLoad[key];
+  const itemNo=planBaseItem(key);
+  const cust=planKeyCust(key);
   const plan=S.planData?.get(itemNo);
   if(!plan)return '';
   let best='';
-  (plan.entries||[]).forEach(e=>{
+  const ents=(cust===null)?(plan.entries||[])
+    :(plan.entries||[]).filter(e=>planCustOfEntry(e)===cust);
+  ents.forEach(e=>{
     const d=_toIsoDate(e.confirmDt)||_toIsoDate(e.requestDt);
     if(d&&(!best||d<best))best=d;
   });
@@ -14518,20 +14608,25 @@ function planLoadDate(itemNo){
 }
 /* Gruparea pentru completarea automata a datei de incarcare:
    acelasi subcontractor (pentru reperele de subco), altfel acelasi client. */
-function planGroupKey(itemNo){
-  const plan=S.planData?.get(itemNo);
+function planGroupKey(key){
+  const c=planKeyCust(key);
+  if(c!==null)return c?('CLI|'+c.toUpperCase()):'';
+  const plan=S.planData?.get(key);
   if(!plan||!Array.isArray(plan.entries)||!plan.entries.length)return '';
   // exact textul din coloana Client (aceeasi formula ca la randare), normalizat
   const cli=[...new Set(plan.entries.map(e=>String(e.customer||'').trim()).filter(Boolean))].join(', ');
   return cli?'CLI|'+cli.toUpperCase():'';
 }
-/* Reperele cu acelasi text in coloana Client */
-function planGroupItems(itemNo){
-  const key=planGroupKey(itemNo);
-  if(!key)return [itemNo];
+/* Rândurile din plan cu acelaşi text în coloana Client */
+function planGroupItems(key){
+  const want=planGroupKey(key);
+  if(!want)return [key];
   const out=[];
-  for(const k of S.planData.keys())if(planGroupKey(k)===key)out.push(k);
-  return out;
+  planAllGroups().forEach(([itemNo,g])=>{
+    const k=g._key||itemNo;
+    if(planGroupKey(k)===want)out.push(k);
+  });
+  return out.length?out:[key];
 }
 /* Propaga data de incarcare catre toate reperele aceluiasi client / subcontractor.
    Se completeaza randurile fara data proprie si cele care aveau vechea data a grupului. */
@@ -14599,6 +14694,7 @@ function _buildPlanTbody(wrap){
   if(!S.planBomFilter)S.planBomFilter='FULL';
   for(const [itemNo,plan] of rows){
     const first=plan.entries[0]||{};
+    const K=plan._key||itemNo;                 // cheia rândului (reper sau reper␟client)
     const customer=[...new Set(plan.entries.map(e=>e.customer).filter(Boolean))].join(', ');
     // reperele venite din Planificare Subco: fara valoare si evidentiate distinct
     const isSub=plan.entries.length>0&&plan.entries.every(e=>e._subco);
@@ -14615,12 +14711,13 @@ function _buildPlanTbody(wrap){
       const td=el('td');td.style.width=((pf2.colWidths[colId]??120))+'px';td.style.overflow='hidden';td.style.boxSizing='border-box';
       if(colId==='prio'){
         const pi=el('input','plan-prio');pi.type='text';pi.maxLength=3;
-        pi.placeholder='—';pi.value=S.planPrio[itemNo]||'';
-        pi.title='Prioritate (ex: 1, 2, A, ...)';
+        pi.placeholder='—';pi.value=S.planPrio[K]||'';
+        pi.title='Prioritate (ex: 1, 2, A, ...)'+(plan._single?'':' — pentru clientul '+(customer||'fără client'));
         pi.addEventListener('click',e=>e.stopPropagation());
         pi.addEventListener('mousedown',e=>e.stopPropagation());
         pi.addEventListener('input',e=>{
-          S.planPrio[itemNo]=e.target.value.trim();
+          S.planPrio[K]=e.target.value.trim();
+          if(!String(S.planPrio[K]).trim())delete S.planPrio[K];
           savePlan();
         });
         td.appendChild(pi);
@@ -14695,14 +14792,14 @@ function _buildPlanTbody(wrap){
       }
       else if(colId==='_load'){
         const di=el('input');di.type='date';
-        di.value=planLoadDate(itemNo)||'';
+        di.value=planLoadDate(K)||'';
         di.title=isSub?'Data planificată a trimiterii la subcontractor'
                       :'Data planificată a încărcării / livrării';
         di.style.cssText='width:100%;height:24px;padding:0 4px;border:1px solid var(--border);'+
           'border-radius:4px;font-size:11px;font-family:ui-monospace,monospace;background:#fff;color:#1e293b';
-        if(!S.planLoad[itemNo]&&di.value){di.style.color='#94a3b8';di.title+=' (propusă din comenzi)';}
+        if(!S.planLoad[K]&&di.value){di.style.color='#94a3b8';di.title+=' (propusă din comenzi)';}
         ['click','mousedown','dblclick'].forEach(ev=>di.addEventListener(ev,e=>e.stopPropagation()));
-        if(S.planLoadFix?.[itemNo]){
+        if(S.planLoadFix?.[K]){
           di.style.borderColor='#f59e0b';di.style.background='#fffbeb';
           di.title+=' — dată proprie, diferită de restul grupului';
         }
@@ -14712,26 +14809,26 @@ function _buildPlanTbody(wrap){
           if(tblEl&&oldTb)tblEl.replaceChild(_buildPlanTbody(wrap),oldTb);
         };
         di.addEventListener('change',()=>{
-          const old=S.planLoad[itemNo]||'';
-          if(di.value)S.planLoad[itemNo]=di.value; else delete S.planLoad[itemNo];
+          const old=S.planLoad[K]||'';
+          if(di.value)S.planLoad[K]=di.value; else delete S.planLoad[K];
           di.style.color='#1e293b';
-          const g=planGroupKey(itemNo);
-          const others=planGroupSize(itemNo)-1;
+          const g=planGroupKey(K);
+          const others=planGroupSize(K)-1;
           const applyAll=()=>{
-            delete S.planLoadFix[itemNo];
-            const n=planLoadPropagate(itemNo,di.value||'',old);
+            delete S.planLoadFix[K];
+            const n=planLoadPropagate(K,di.value||'',old);
             savePlan();
             showToast(n?`✓ Aceeași dată pentru ${n+1} repere — ${g.slice(4)}`:'✓ Dată salvată','ok',2600);
             refreshBody();
           };
           const applyOne=()=>{
-            S.planLoadFix[itemNo]=true;savePlan();
+            S.planLoadFix[K]=true;savePlan();
             showToast('✓ Dată proprie doar pentru '+itemNo,'ok',2400);
             refreshBody();
           };
           // Implicit: toate reperele clientului / subcontractorului primesc aceeasi data.
           if(others<=0){savePlan();return;}
-          planLoadChoice(di,itemNo,g,others,applyAll,applyOne,!!S.planLoadFix?.[itemNo]);
+          planLoadChoice(di,K,g,others,applyAll,applyOne,!!S.planLoadFix?.[K]);
         });
         td.appendChild(di);
       }
@@ -14739,32 +14836,36 @@ function _buildPlanTbody(wrap){
       else if(colId==='valoare'){td.appendChild(sp('plan-valoare',valoare.toLocaleString('ro-RO',{minimumFractionDigits:2,maximumFractionDigits:2})+' EUR'));}
       else if(colId==='realizare'){
         const eff=S.eficientaPlan/100;
-        const pct=calcPlanPct(itemNo,plan.totalQty);
+        // realizarea se raportează la cantitatea TOTALĂ a reperului (toţi clienţii),
+        // pentru că producţia nu se face separat pe client
+        const itemTotal=(S.planData.get(itemNo)?.totalQty)||plan.totalQty;
+        const pct=calcPlanPct(itemNo,itemTotal);
         const pctColor=pct>=100?'#15803d':pct>=50?'#ca8a04':pct>0?'#ea580c':'#dc2626';
         const pctDisplay=pct===100?'100%':pct.toFixed(2)+'%';
         let execRemMin=0;
         if(S.bowIdx&&S.bomIdx){
-          const needs=S.stockIdx?calcNeeds(itemNo,plan.totalQty):null;
-          const execRaw=calcExecTime(itemNo,plan.totalQty,needs);
+          const needs=S.stockIdx?calcNeeds(itemNo,itemTotal):null;
+          const execRaw=calcExecTime(itemNo,itemTotal,needs);
           execRemMin=execRaw.total/eff;
         }
         td.style.cursor='pointer';
         td.title='Click pentru detaliu operatii';
-        td.addEventListener('click',()=>showPlanDetail(itemNo,plan));
+        td.addEventListener('click',()=>showPlanDetail(itemNo,S.planData.get(itemNo)||plan));
         const cell2=dv('plan-real-cell');
         const pctEl=sp('plan-real-pct',pctDisplay);pctEl.style.color=pctColor;
         cell2.appendChild(pctEl);
         const stockR=S.stockIdx?.get(itemNo)||{onHand:0,totalWIP:0};
         const onHandDisp=Math.round(Math.max(0,stockR.onHand));
-        cell2.appendChild(sp('plan-real-sub',`stoc: ${onHandDisp} / ${plan.totalQty} buc`));
+        cell2.appendChild(sp('plan-real-sub',`stoc: ${onHandDisp} / ${itemTotal} buc`+
+          (plan._single?'':` · acest client ${plan.totalQty}`)));
         if(execRemMin>0){const rem=sp('plan-real-sub',`ramas: ${fmtMin(execRemMin)}`);rem.style.color='#7c3aed';rem.style.fontWeight='600';cell2.appendChild(rem);}
         td.appendChild(cell2);
       }
       else if(colId==='obs'){
         const ta=el('textarea','plan-obs');
-        ta.value=S.planObs[itemNo]||'';ta.rows=1;ta.placeholder='Observatii...';
+        ta.value=S.planObs[K]||'';ta.rows=1;ta.placeholder='Observatii...';
         ta.addEventListener('input',e=>{
-          S.planObs[itemNo]=e.target.value;
+          S.planObs[K]=e.target.value;
           ta.rows=Math.max(1,e.target.value.split('~~').length);
           savePlan();
         });
@@ -14797,8 +14898,19 @@ function _buildPlanTbody(wrap){
       else if(colId==='_del'){
         const btn=el('button','plan-del-btn');btn.textContent='✕ Sterge';
         btn.addEventListener('click',()=>{
-          if(confirm(`Stergi ${plan.totalQty} buc planificate pentru ${itemNo}?`)){
-            S.planData.delete(itemNo);delete S.planObs[itemNo];savePlan();
+          const what=plan._single?itemNo:`${itemNo} · ${customer||'fără client'}`;
+          if(confirm(`Stergi ${plan.totalQty} buc planificate pentru ${what}?`)){
+            if(plan._single){S.planData.delete(itemNo);}
+            else{
+              const base=S.planData.get(itemNo);
+              if(base){
+                const keep=base.entries.filter(e=>planCustOfEntry(e)!==plan._cust);
+                if(!keep.length)S.planData.delete(itemNo);
+                else{base.entries=keep;base.totalQty=Math.round(keep.reduce((a,e)=>a+(+e.qty||0),0)*1000)/1000;}
+              }
+            }
+            delete S.planObs[K];delete S.planPrio[K];delete S.planLoad[K];delete S.planLoadFix[K];
+            savePlan();
             updatePlanStatsBar();
             _rebuildPlanBody(wrap);
             const obWrap=document.getElementById('ob-table-wrap');if(obWrap)rebuildObBody(obWrap);
@@ -25992,7 +26104,7 @@ function buildDispozitiiData(){
   const eff=(S.eficientaPlan||100)/100;
 
   const sortedPlan=[...S.planData.entries()].sort((a,b)=>{
-    const pa=S.planPrio[a[0]]||'',pb=S.planPrio[b[0]]||'';
+    const pa=planPrioOf(a[0]),pb=planPrioOf(b[0]);
     if(!pa&&!pb)return a[0].localeCompare(b[0]);
     if(!pa)return 1;if(!pb)return -1;
     const na=parseFloat(pa),nb=parseFloat(pb);
@@ -26054,7 +26166,7 @@ function buildDispozitiiData(){
   };
 
   for(const [itemNo,plan] of sortedPlan){
-    const prio=S.planPrio[itemNo]||'';
+    const prio=planPrioOf(itemNo);
     const planQ=plan.totalQty;
     const stockFP=S.stockIdx?.get(itemNo)||{onHand:0};
     const effectiveQty=Math.max(0,planQ-Math.max(0,stockFP.onHand));
@@ -26988,7 +27100,7 @@ function buildVerificareStocuriData(){
   if(!S.planData.size||!S.bomIdx) return byMat;
 
   const sortedPlan=[...S.planData.entries()].sort((a,b)=>{
-    const pa=S.planPrio[a[0]]||'',pb=S.planPrio[b[0]]||'';
+    const pa=planPrioOf(a[0]),pb=planPrioOf(b[0]);
     if(!pa&&!pb)return a[0].localeCompare(b[0]);
     if(!pa)return 1;if(!pb)return -1;
     const na=parseFloat(pa),nb=parseFloat(pb);
@@ -27426,7 +27538,7 @@ function buildPwcData(eff){
   // "Planifica fara stocuri": stocurile (produse finite + componente MAKE) si
   // WIP-ul sunt tratate ca 0, deci lista arata TOT ce trebuie executat de la zero.
   const IGN=!!S.pwcState?.ignoreStock;
-  const prioOf=n=>S.planPrio[n]||'';
+  const prioOf=n=>planPrioOf(n);
   const cmpPrio=(pa,pb)=>{
     if(!pa&&!pb)return 0;
     if(!pa)return 1;if(!pb)return -1;
